@@ -1,0 +1,318 @@
+module karakuri.sample_spec
+  targets server
+  trust none
+
+// Karakuri 段1: Sigil 仕様モジュールとしての見本仕様（キャラクター「シジ」最小構成）。
+// ADR 0001 決定 1・決定 2 に従い、パラメータ範囲を Sigil の Float 篩型で宣言する。
+
+use karakuri.types.MeshSpec;
+use karakuri.types.MotionSpec;
+use karakuri.types.new_asset;
+use karakuri.types.new_input_mapping;
+use karakuri.types.new_invariants;
+use karakuri.types.new_mapping_key;
+use karakuri.types.new_mesh;
+use karakuri.types.new_motion_spec;
+use karakuri.types.new_order_invariant;
+use karakuri.types.new_param;
+use karakuri.types.new_part;
+use karakuri.types.new_physics;
+use karakuri.types.new_transform_deformer;
+use karakuri.types.new_transform_key;
+use karakuri.types.new_tri;
+use karakuri.types.new_validation_config;
+use karakuri.types.new_vec2;
+use karakuri.types.new_warp_deformer;
+use karakuri.types.new_warp_grid;
+use karakuri.types.new_warp_key;
+use karakuri.types.sha256_hex;
+
+// Float 篩型によるパラメータ範囲の宣言（ADR 0001 決定 2）
+pub type HeadYaw = Float where self >= -30.0 && self <= 30.0;
+pub type HairSway = Float where self >= -1.0 && self <= 1.0;
+
+fn default_head_yaw() -> Float
+  intent "HeadYaw 篩型を通して既定値 0.0 を返す"
+  requires none
+  ensures none
+  effects none
+{
+  return match HeadYaw.check(0.0) {
+    Some(v) => v,
+    None => 0.0,
+  };
+}
+
+fn default_hair_sway() -> Float
+  intent "HairSway 篩型を通して既定値 0.0 を返す"
+  requires none
+  ensures none
+  effects none
+{
+  return match HairSway.check(0.0) {
+    Some(v) => v,
+    None => 0.0,
+  };
+}
+
+fn rect_mesh(id: String, x0: Float, y0: Float, x1: Float, y1: Float) -> MeshSpec
+  intent "軸に平行な矩形メッシュ（4頂点・2三角形）を生成する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut verts = List.new();
+  verts.push(new_vec2(x0, y0));
+  verts.push(new_vec2(x1, y0));
+  verts.push(new_vec2(x0, y1));
+  verts.push(new_vec2(x1, y1));
+  let mut tris = List.new();
+  tris.push(new_tri(0, 1, 2));
+  tris.push(new_tri(1, 3, 2));
+  return new_mesh(id, verts, tris);
+}
+
+pub fn build_sample_spec() -> MotionSpec
+  intent "正しい最小構成の見本仕様（シジ最小構成）を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return build_spec_internal("valid");
+}
+
+fn build_spec_internal(variant: String) -> MotionSpec
+  intent "見本仕様またはテスト用バリアントを構築する"
+  requires none
+  ensures none
+  effects none
+{
+  // 1. 素材ハッシュ表（段1は描画・PSD取り込みなしのため決定的な素材識別子ハッシュを宣言）
+  let h_face = sha256_hex(&"karakuri:sample:siji:face_base:v1");
+  let h_hair = sha256_hex(&"karakuri:sample:siji:hair_front:v1");
+  let h_ribbon = sha256_hex(&"karakuri:sample:siji:ribbon_top:v1");
+  let mut assets = List.new();
+  assets.push(new_asset("face_base", h_face.clone()));
+  assets.push(new_asset("hair_front", h_hair.clone()));
+  assets.push(new_asset("ribbon_top", h_ribbon.clone()));
+
+  // 2. パラメータ（篩型 HeadYaw / HairSway と同じ範囲を宣言）
+  let mut params = List.new();
+  params.push(new_param("head_yaw", "Float", -30.0, 30.0, default_head_yaw(), "deg"));
+  params.push(new_param("hair_sway", "Float", -1.0, 1.0, default_hair_sway(), "ratio"));
+
+  // 3. 入力写像（カメラ頭X [-1, 1] -> head_yaw [-30, 30]）
+  let mut map_keys = List.new();
+  map_keys.push(new_mapping_key(-1.0, -30.0));
+  map_keys.push(new_mapping_key(0.0, 0.0));
+  map_keys.push(new_mapping_key(1.0, 30.0));
+  let mut input_mappings = List.new();
+  input_mappings.push(new_input_mapping("track_head_yaw", "camera_head_x", -1.0, 1.0, "head_yaw", map_keys));
+
+  // 4. メッシュ
+  let mut meshes = List.new();
+  meshes.push(rect_mesh("mesh_face", -100.0, -100.0, 100.0, 100.0));
+  meshes.push(rect_mesh("mesh_hair", -80.0, -40.0, 80.0, 80.0));
+  meshes.push(rect_mesh("mesh_ribbon", -30.0, 60.0, 30.0, 100.0));
+
+  // 5. デフォーマ（変換デフォーマ + 子のワープデフォーマ）
+  let mut head_keys = List.new();
+  head_keys.push(new_transform_key(-30.0, -12.0, 0.0, -8.0, 0.96, 1.0, 0.0));
+  head_keys.push(new_transform_key(0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+  head_keys.push(new_transform_key(30.0, 12.0, 0.0, 8.0, 0.96, 1.0, 0.0));
+
+  let mut warp_keys = List.new();
+  warp_keys.push(new_warp_key(-1.0, new_vec2(-12.0, 0.0), new_vec2(-12.0, 0.0), new_vec2(0.0, 0.0), new_vec2(0.0, 0.0)));
+  warp_keys.push(new_warp_key(0.0, new_vec2(0.0, 0.0), new_vec2(0.0, 0.0), new_vec2(0.0, 0.0), new_vec2(0.0, 0.0)));
+  warp_keys.push(new_warp_key(1.0, new_vec2(12.0, 0.0), new_vec2(12.0, 0.0), new_vec2(0.0, 0.0), new_vec2(0.0, 0.0)));
+
+  let mut deformers = List.new();
+  deformers.push(new_transform_deformer("def_head", "", "head_yaw", head_keys));
+  deformers.push(new_warp_deformer("def_hair_warp", "def_head", "hair_sway", new_warp_grid(-80.0, 80.0, -40.0, 80.0, warp_keys)));
+
+  // 6. パーツ
+  let mut parts = List.new();
+  parts.push(new_part("part_face", "face_base", h_face.clone(), "mesh_face", "def_head", 10.0));
+  parts.push(new_part("part_hair", "hair_front", h_hair.clone(), "mesh_hair", "def_hair_warp", 20.0));
+  parts.push(new_part("part_ribbon", "ribbon_top", h_ribbon.clone(), "mesh_ribbon", "def_head", 30.0));
+
+  // 7. 物理（減衰付きバネ・半陰的オイラー・固定刻み dt=0.016）
+  let mut physics = List.new();
+  physics.push(new_physics("phys_hair_sway", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.4, "hair_sway", 1.0, 4.0, 40.0));
+
+  // 8. 破綻条件
+  let mut order_invs = List.new();
+  order_invs.push(new_order_invariant("part_hair", "part_face"));
+  order_invs.push(new_order_invariant("part_ribbon", "part_hair"));
+
+  // --- テスト用バリアントの差分注入 ---
+  if variant == "broken_ref" {
+    parts.push(new_part("part_ghost", "face_base", h_face.clone(), "mesh_missing", "def_missing", 40.0));
+  }
+  if variant == "deformer_cycle" {
+    let mut k1 = List.new();
+    k1.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    k1.push(new_transform_key(30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    let mut k2 = List.new();
+    k2.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    k2.push(new_transform_key(30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    deformers.push(new_transform_deformer("def_cyc_a", "def_cyc_b", "head_yaw", k1));
+    deformers.push(new_transform_deformer("def_cyc_b", "def_cyc_a", "head_yaw", k2));
+  }
+  if variant == "param_range" {
+    params.push(new_param("bad_param", "Float", 10.0, -10.0, 0.0, "deg"));
+  }
+  if variant == "physics_unstable" {
+    physics.push(new_physics("phys_unstable", "damped_spring", "semi_implicit_euler", 0.5, 1.0, 100.0, 2.0, "head_yaw", 0.1, "hair_sway", 10.0, 100.0, 1000.0));
+  }
+  if variant == "draw_order_dup" {
+    parts.push(new_part("part_dup_order", "face_base", h_face.clone(), "mesh_face", "def_head", 10.0));
+  }
+  if variant == "asset_hash_mismatch" {
+    let wrong_hash = sha256_hex(&"karakuri:sample:siji:tampered_asset");
+    parts.push(new_part("part_wrong_hash", "face_base", wrong_hash, "mesh_face", "def_head", 40.0));
+  }
+  if variant == "stretch_violation" {
+    let mut big_keys = List.new();
+    big_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    big_keys.push(new_transform_key(30.0, 0.0, 0.0, 0.0, 2.2, 1.0, 0.0));
+    deformers.push(new_transform_deformer("def_overstretch", "", "head_yaw", big_keys));
+    parts.push(new_part("part_stretched", "face_base", h_face.clone(), "mesh_face", "def_overstretch", 50.0));
+  }
+  if variant == "order_violation" {
+    let mut flip_keys = List.new();
+    flip_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    flip_keys.push(new_transform_key(30.0, 0.0, 0.0, 0.0, 1.0, 1.0, -25.0));
+    deformers.push(new_transform_deformer("def_flip_z", "", "head_yaw", flip_keys));
+    parts.push(new_part("part_flip_ribbon", "ribbon_top", h_ribbon.clone(), "mesh_ribbon", "def_flip_z", 35.0));
+    order_invs.push(new_order_invariant("part_flip_ribbon", "part_hair"));
+  }
+  if variant == "mapping_out_of_range" {
+    let mut bad_keys = List.new();
+    bad_keys.push(new_mapping_key(-1.0, -30.0));
+    bad_keys.push(new_mapping_key(1.0, 45.0));
+    input_mappings.push(new_input_mapping("track_overflow", "camera_head_x_bad", -1.0, 1.0, "head_yaw", bad_keys));
+  }
+  if variant == "physics_limit_violation" {
+    physics.push(new_physics("phys_too_tight", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.8, "hair_sway", 0.05, 0.2, 5.0));
+  }
+  if variant == "large_rot_deg" {
+    // 大きな有限回転角（1e20度）でも剰余正規化が有限時間で終了する
+    let mut rot_keys = List.new();
+    rot_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    rot_keys.push(new_transform_key(30.0, 0.0, 0.0, 100000000000000000000.0, 1.0, 1.0, 0.0));
+    deformers.push(new_transform_deformer("def_large_rot", "", "head_yaw", rot_keys));
+    parts.push(new_part("part_large_rot", "face_base", h_face.clone(), "mesh_face", "def_large_rot", 60.0));
+  }
+  if variant == "tiny_scale_stretch" {
+    // 基準辺長 1e-12 の微小メッシュを10倍拡大し、伸び率上限 1.5 違反を検出する
+    meshes.push(rect_mesh("mesh_tiny", 0.0, 0.0, 0.000000000001, 0.000000000001));
+    let mut scale_keys = List.new();
+    scale_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    scale_keys.push(new_transform_key(30.0, 0.0, 0.0, 0.0, 10.0, 10.0, 0.0));
+    deformers.push(new_transform_deformer("def_tiny_scale", "", "head_yaw", scale_keys));
+    parts.push(new_part("part_tiny", "face_base", h_face.clone(), "mesh_tiny", "def_tiny_scale", 61.0));
+  }
+  if variant == "deform_overflow" {
+    // 有限入力から変形計算がオーバーフローし Inf/NaN になるケース（未検証・終了コード2）
+    let mut ov_verts = List.new();
+    ov_verts.push(new_vec2(2.0, 0.0));
+    ov_verts.push(new_vec2(2.0, 1.0));
+    ov_verts.push(new_vec2(3.0, 0.0));
+    let mut ov_tris = List.new();
+    ov_tris.push(new_tri(0, 1, 2));
+    meshes.push(new_mesh("mesh_overflow", ov_verts, ov_tris));
+    let mut ov_keys = List.new();
+    ov_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    ov_keys.push(new_transform_key(30.0, 0.0, 0.0, 0.0, Float.from_bits(0x7FE0000000000000), 1.0, 0.0));
+    deformers.push(new_transform_deformer("def_overflow", "", "head_yaw", ov_keys));
+    parts.push(new_part("part_overflow", "face_base", h_face.clone(), "mesh_overflow", "def_overflow", 62.0));
+  }
+  if variant == "empty_params_order_violation" {
+    // パラメータが空のゼロ次元仕様で、逆順の重なり順不変条件違反を検出する
+    let mut ep_assets = List.new();
+    ep_assets.push(new_asset("face_base", h_face.clone()));
+    let mut ep_meshes = List.new();
+    ep_meshes.push(rect_mesh("mesh_face", -10.0, -10.0, 10.0, 10.0));
+    let mut ep_parts = List.new();
+    ep_parts.push(new_part("part_front_bad", "face_base", h_face.clone(), "mesh_face", "", 0.0));
+    ep_parts.push(new_part("part_back_bad", "face_base", h_face.clone(), "mesh_face", "", 1.0));
+    let mut ep_order = List.new();
+    ep_order.push(new_order_invariant("part_front_bad", "part_back_bad"));
+    return new_motion_spec(
+      "empty_params_order_violation",
+      ep_assets,
+      List.new(),
+      List.new(),
+      ep_meshes,
+      List.new(),
+      ep_parts,
+      List.new(),
+      new_invariants(1.5, ep_order),
+      new_validation_config(5, 16, 42, 60),
+    );
+  }
+
+  if variant == "stretch_and_physics_overflow" {
+    // 伸び率違反（反例）と物理の加速度オーバーフロー（非有限）が同時に起きるケース
+    let mut big_keys = List.new();
+    big_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    big_keys.push(new_transform_key(30.0, 0.0, 0.0, 0.0, 2.2, 1.0, 0.0));
+    deformers.push(new_transform_deformer("def_overstretch", "", "head_yaw", big_keys));
+    parts.push(new_part("part_stretched", "face_base", h_face.clone(), "mesh_face", "def_overstretch", 50.0));
+    physics.push(new_physics("phys_overflow", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", Float.from_bits(0x7FE0000000000000), "hair_sway", 1.0, 4.0, 40.0));
+  }
+  if variant == "wide_range_stretch" {
+    // 範囲 [-2^1023, 2^1023] で両端 sx=1.0・中央 0.0 で sx=2.0、grid_steps=3 の中央格子点で伸び率違反を検出する
+    let big = Float.from_bits(0x7FE0000000000000);
+    let mut w_assets = List.new();
+    w_assets.push(new_asset("face_base", h_face.clone()));
+    let mut w_params = List.new();
+    w_params.push(new_param("wide_p", "Float", 0.0 - big, big, 0.0, "unit"));
+    let mut w_meshes = List.new();
+    w_meshes.push(rect_mesh("mesh_face", -10.0, -10.0, 10.0, 10.0));
+    let mut w_keys = List.new();
+    w_keys.push(new_transform_key(0.0 - big, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    w_keys.push(new_transform_key(0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 0.0));
+    w_keys.push(new_transform_key(big, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    let mut w_defs = List.new();
+    w_defs.push(new_transform_deformer("def_wide", "", "wide_p", w_keys));
+    let mut w_parts = List.new();
+    w_parts.push(new_part("part_wide", "face_base", h_face.clone(), "mesh_face", "def_wide", 10.0));
+    return new_motion_spec(
+      "wide_range_stretch",
+      w_assets,
+      w_params,
+      List.new(),
+      w_meshes,
+      w_defs,
+      w_parts,
+      List.new(),
+      new_invariants(1.5, List.new()),
+      new_validation_config(3, 8, 42, 10),
+    );
+  }
+  if variant == "mapping_uncovered_range" {
+    // 入力範囲 [-1, 1] に対してキー列が [0.0, 0.5] しか覆っていない不完全な写像
+    let mut unc_keys = List.new();
+    unc_keys.push(new_mapping_key(0.0, 0.0));
+    unc_keys.push(new_mapping_key(0.5, 10.0));
+    input_mappings.push(new_input_mapping("track_uncovered", "camera_head_x_unc", -1.0, 1.0, "head_yaw", unc_keys));
+  }
+
+  let invariants = new_invariants(1.5, order_invs);
+  let validation = new_validation_config(5, 16, 42, 60);
+  return new_motion_spec("siji_minimal", assets, params, input_mappings, meshes, deformers, parts, physics, invariants, validation);
+}
+
+pub fn build_broken_variant(variant: String) -> Option<MotionSpec>
+  intent "テスト用の意図的に壊した仕様バリアントを正本から構築する"
+  requires none
+  ensures none
+  effects none
+{
+  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" || variant == "wide_range_stretch" || variant == "mapping_uncovered_range" {
+    return Some(build_spec_internal(variant));
+  }
+  return None;
+}

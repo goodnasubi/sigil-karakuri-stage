@@ -48,22 +48,46 @@ Sigil 製の基盤です。
 
 | 段 | 内容 | 状態 |
 |---|---|---|
-| 段0 | 動き仕様・検証規則・実行部境界の ADR 固定 | **進行中** |
-| 段1 | 仕様チェッカ（描画なし。欠落・矛盾・破綻条件の検出と機械可読な仕様一覧） | 未着手 |
+| 段0 | 動き仕様・検証規則・実行部境界の ADR 固定 | 完了（[ADR 0001](docs/decisions/0001-karakuri-motion-spec-and-validation.md)） |
+| 段1 | 仕様チェッカ（描画なし。欠落・矛盾・破綻条件の検出と機械可読な仕様一覧） | **完了** |
 | 段2 | ブラウザバックエンドで1キャラクターを動かす（MVP の核） | 未着手 |
 | 段3 | 物理の揺れ、表情・モーション、口パク、顔追従入力 | 未着手 |
 | 段4 | Atelier での仕様・検査結果表示、forge-attest による出所証明 | 未着手 |
 | 段5 | Kagami（ブラウザ）／ネイティブ実行への展開 | 未着手 |
 
-段の分割と完了条件は段0の ADR で確定します。
+段の分割と完了条件は [ADR 0001](docs/decisions/0001-karakuri-motion-spec-and-validation.md) 決定 7 で確定しています。
 
 ## 状態
 
-**段0です。未実装です。** 使える機能はまだありません。
+**段1まで完了しています（段2以降のブラウザバックエンド・PSD取り込み・描画は未実装です）。**
+
+- 仕様一覧 JSON 形式（`karakuri-spec` v1、SHA-256 ダイジェスト計算・検証規則）: [docs/spec-format.md](docs/spec-format.md)
+- 見本仕様（Sigil モジュール、Float 篩型によるパラメータ宣言、キャラクター「シジ」最小構成）: [sigil/karakuri/sample_spec.sigil](sigil/karakuri/sample_spec.sigil)
+- 決定的 JSON 書き出し器（Sigil）: [sigil/karakuri/export.sigil](sigil/karakuri/export.sigil)
+- 仕様チェッカ（Sigil、静的検査・全域検査・3値判定・再現可能反例）: [sigil/karakuri/checker.sigil](sigil/karakuri/checker.sigil)
+
 最初の実証（ドッグフーディング）は、Sigil のキャラクター「シジ」で行います。
-参考として、ブラウザだけで動く Live2D 風モーションの試作
-（頭 X/Y/Z パラメータ、バネ揺れ、視線追従、口パク、表情・モーション）が
-既にあります。
+
+## 使い方（段1）
+
+`sigil` コマンドが `PATH` にある環境で実行します（CI では [`.github/workflows/gate.yml`](.github/workflows/gate.yml) で版固定の Sigil をビルドして実行します）。
+
+```sh
+# テスト一式（型検査・決定的書き出し・正常系・壊した仕様各種・ダイジェスト不一致）
+sh test.sh
+
+# 見本仕様から仕様一覧 JSON を書き出して検査する
+sigil build --root sigil --raw-argv sigil/karakuri/export.sigil main -o /tmp/karakuri-export
+sigil build --root sigil --raw-argv sigil/karakuri/checker.sigil main -o /tmp/karakuri-checker
+/tmp/karakuri-export > /tmp/siji.karakuri.json
+/tmp/karakuri-checker /tmp/siji.karakuri.json
+```
+
+終了コード:
+
+- `0`: 検査完了・反例なし（`verdict: "verified"`。有限点検査のため `has_unverified_scope: true` と未検証範囲を必ず明示）
+- `1`: 静的検査または全域検査で反例あり（`verdict: "counterexample"`。再現可能な `counterexamples` を出力）
+- `2`: 未検証（`verdict: "unverified"`。入力破損、ダイジェスト不一致、非対応版、検査未完了）
 
 ## Sigil 一族での位置づけ
 

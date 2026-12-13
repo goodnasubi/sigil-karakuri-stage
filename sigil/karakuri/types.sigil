@@ -1,0 +1,1319 @@
+module karakuri.types
+  targets server
+  trust none
+
+// Karakuri 段1: 仕様データ構造、決定的正規JSON、SHA-256ダイジェスト、数学補助。
+
+pub struct AssetSpec {
+  id: String,
+  sha256: String,
+}
+
+pub struct ParamSpec {
+  id: String,
+  param_type: String,
+  min: Float,
+  max: Float,
+  default_val: Float,
+  unit: String,
+}
+
+pub struct MappingKey {
+  input: Float,
+  value: Float,
+}
+
+pub struct InputMappingSpec {
+  id: String,
+  input_name: String,
+  input_min: Float,
+  input_max: Float,
+  target_param_id: String,
+  keys: List<MappingKey>,
+}
+
+pub struct Vec2 {
+  x: Float,
+  y: Float,
+}
+
+pub struct Tri {
+  a: Int,
+  b: Int,
+  c: Int,
+}
+
+pub struct MeshSpec {
+  id: String,
+  vertices: List<Vec2>,
+  triangles: List<Tri>,
+}
+
+pub struct TransformKey {
+  param: Float,
+  tx: Float,
+  ty: Float,
+  rot_deg: Float,
+  sx: Float,
+  sy: Float,
+  dz: Float,
+}
+
+pub struct WarpKey {
+  param: Float,
+  o00: Vec2,
+  o10: Vec2,
+  o01: Vec2,
+  o11: Vec2,
+}
+
+pub struct WarpGridSpec {
+  x_min: Float,
+  x_max: Float,
+  y_min: Float,
+  y_max: Float,
+  keys: List<WarpKey>,
+}
+
+pub struct DeformerSpec {
+  id: String,
+  kind: String,
+  parent_id: String,
+  param_id: String,
+  transform_keys: List<TransformKey>,
+  has_warp: Bool,
+  warp_grid: WarpGridSpec,
+}
+
+pub struct PartSpec {
+  id: String,
+  asset_id: String,
+  asset_hash: String,
+  mesh_id: String,
+  deformer_id: String,
+  draw_order: Float,
+}
+
+pub struct PhysicsSpec {
+  id: String,
+  model: String,
+  integrator: String,
+  dt: Float,
+  mass: Float,
+  stiffness: Float,
+  damping: Float,
+  input_param_id: String,
+  input_gain: Float,
+  target_param_id: String,
+  max_displacement: Float,
+  max_velocity: Float,
+  max_acceleration: Float,
+}
+
+pub struct OrderInvariant {
+  front_part_id: String,
+  back_part_id: String,
+}
+
+pub struct InvariantsSpec {
+  max_stretch_ratio: Float,
+  order_invariants: List<OrderInvariant>,
+}
+
+pub struct ValidationConfig {
+  grid_steps: Int,
+  random_samples: Int,
+  random_seed: Int,
+  physics_steps: Int,
+}
+
+pub struct MotionSpec {
+  name: String,
+  assets: List<AssetSpec>,
+  parameters: List<ParamSpec>,
+  input_mappings: List<InputMappingSpec>,
+  meshes: List<MeshSpec>,
+  deformers: List<DeformerSpec>,
+  parts: List<PartSpec>,
+  physics: List<PhysicsSpec>,
+  invariants: InvariantsSpec,
+  validation: ValidationConfig,
+}
+
+// --- 構造体コンストラクタ（ADR 0021 決定 4） ---
+
+pub fn new_asset(id: String, sha256: String) -> AssetSpec
+  intent "AssetSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return AssetSpec { id: id, sha256: sha256 };
+}
+
+pub fn new_param(id: String, param_type: String, min: Float, max: Float, default_val: Float, unit: String) -> ParamSpec
+  intent "ParamSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return ParamSpec { id: id, param_type: param_type, min: min, max: max, default_val: default_val, unit: unit };
+}
+
+pub fn new_mapping_key(input: Float, value: Float) -> MappingKey
+  intent "MappingKey を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return MappingKey { input: input, value: value };
+}
+
+pub fn new_input_mapping(id: String, input_name: String, input_min: Float, input_max: Float, target_param_id: String, keys: List<MappingKey>) -> InputMappingSpec
+  intent "InputMappingSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return InputMappingSpec { id: id, input_name: input_name, input_min: input_min, input_max: input_max, target_param_id: target_param_id, keys: keys };
+}
+
+pub fn new_vec2(x: Float, y: Float) -> Vec2
+  intent "Vec2 を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return Vec2 { x: x, y: y };
+}
+
+pub fn new_tri(a: Int, b: Int, c: Int) -> Tri
+  intent "Tri を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return Tri { a: a, b: b, c: c };
+}
+
+pub fn new_mesh(id: String, vertices: List<Vec2>, triangles: List<Tri>) -> MeshSpec
+  intent "MeshSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return MeshSpec { id: id, vertices: vertices, triangles: triangles };
+}
+
+pub fn new_transform_key(param: Float, tx: Float, ty: Float, rot_deg: Float, sx: Float, sy: Float, dz: Float) -> TransformKey
+  intent "TransformKey を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return TransformKey { param: param, tx: tx, ty: ty, rot_deg: rot_deg, sx: sx, sy: sy, dz: dz };
+}
+
+pub fn new_warp_key(param: Float, o00: Vec2, o10: Vec2, o01: Vec2, o11: Vec2) -> WarpKey
+  intent "WarpKey を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return WarpKey { param: param, o00: o00, o10: o10, o01: o01, o11: o11 };
+}
+
+pub fn new_warp_grid(x_min: Float, x_max: Float, y_min: Float, y_max: Float, keys: List<WarpKey>) -> WarpGridSpec
+  intent "WarpGridSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return WarpGridSpec { x_min: x_min, x_max: x_max, y_min: y_min, y_max: y_max, keys: keys };
+}
+
+pub fn new_transform_deformer(id: String, parent_id: String, param_id: String, transform_keys: List<TransformKey>) -> DeformerSpec
+  intent "変換デフォーマを構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return DeformerSpec { id: id, kind: "transform", parent_id: parent_id, param_id: param_id, transform_keys: transform_keys, has_warp: false, warp_grid: empty_warp_grid() };
+}
+
+pub fn new_warp_deformer(id: String, parent_id: String, param_id: String, warp_grid: WarpGridSpec) -> DeformerSpec
+  intent "ワープデフォーマを構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return DeformerSpec { id: id, kind: "warp", parent_id: parent_id, param_id: param_id, transform_keys: List.new(), has_warp: true, warp_grid: warp_grid };
+}
+
+pub fn new_part(id: String, asset_id: String, asset_hash: String, mesh_id: String, deformer_id: String, draw_order: Float) -> PartSpec
+  intent "PartSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return PartSpec { id: id, asset_id: asset_id, asset_hash: asset_hash, mesh_id: mesh_id, deformer_id: deformer_id, draw_order: draw_order };
+}
+
+pub fn new_physics(id: String, model: String, integrator: String, dt: Float, mass: Float, stiffness: Float, damping: Float, input_param_id: String, input_gain: Float, target_param_id: String, max_displacement: Float, max_velocity: Float, max_acceleration: Float) -> PhysicsSpec
+  intent "PhysicsSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return PhysicsSpec { id: id, model: model, integrator: integrator, dt: dt, mass: mass, stiffness: stiffness, damping: damping, input_param_id: input_param_id, input_gain: input_gain, target_param_id: target_param_id, max_displacement: max_displacement, max_velocity: max_velocity, max_acceleration: max_acceleration };
+}
+
+pub fn new_order_invariant(front_part_id: String, back_part_id: String) -> OrderInvariant
+  intent "OrderInvariant を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return OrderInvariant { front_part_id: front_part_id, back_part_id: back_part_id };
+}
+
+pub fn new_invariants(max_stretch_ratio: Float, order_invariants: List<OrderInvariant>) -> InvariantsSpec
+  intent "InvariantsSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return InvariantsSpec { max_stretch_ratio: max_stretch_ratio, order_invariants: order_invariants };
+}
+
+pub fn new_validation_config(grid_steps: Int, random_samples: Int, random_seed: Int, physics_steps: Int) -> ValidationConfig
+  intent "ValidationConfig を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return ValidationConfig { grid_steps: grid_steps, random_samples: random_samples, random_seed: random_seed, physics_steps: physics_steps };
+}
+
+pub fn new_motion_spec(name: String, assets: List<AssetSpec>, parameters: List<ParamSpec>, input_mappings: List<InputMappingSpec>, meshes: List<MeshSpec>, deformers: List<DeformerSpec>, parts: List<PartSpec>, physics: List<PhysicsSpec>, invariants: InvariantsSpec, validation: ValidationConfig) -> MotionSpec
+  intent "MotionSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return MotionSpec { name: name, assets: assets, parameters: parameters, input_mappings: input_mappings, meshes: meshes, deformers: deformers, parts: parts, physics: physics, invariants: invariants, validation: validation };
+}
+
+// --- 文字列・バイト・16進補助 ---
+
+pub fn cat(a: String, b: String) -> String
+  intent "2つの文字列を連結する"
+  requires none
+  ensures none
+  effects none
+{
+  return a.as_bytes().concat(&b.as_bytes()).to_string_utf8().unwrap_or("");
+}
+
+pub fn cat3(a: String, b: String, c: String) -> String
+  intent "3つの文字列を連結する"
+  requires none
+  ensures none
+  effects none
+{
+  return cat(cat(a, b), c);
+}
+
+fn hex_nibble(n: Int) -> Int
+  intent "0..15 の整数を小文字16進ASCIIコードへ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  if n < 10 {
+    return 48 + n;
+  }
+  return 87 + n;
+}
+
+pub fn bytes_to_hex(b: &Bytes) -> String
+  intent "バイト列を小文字16進文字列へ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut out = Bytes.new();
+  let mut i = 0;
+  while i < b.byte_len() {
+    match b.get(i) {
+      Some(v) => {
+        out.push(hex_nibble((v >> 4) & 15));
+        out.push(hex_nibble(v & 15));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return out.to_string_utf8().unwrap_or("");
+}
+
+pub fn sha256_hex(s: &String) -> String
+  intent "UTF-8文字列のSHA-256ダイジェストを64文字小文字16進で返す"
+  requires none
+  ensures none
+  effects none
+{
+  let b = s.as_bytes();
+  let digest = sha256(&b);
+  return bytes_to_hex(&digest);
+}
+
+pub fn is_hex64(s: &String) -> Bool
+  intent "文字列が64文字の小文字16進数か判定する"
+  requires none
+  ensures none
+  effects none
+{
+  let b = s.as_bytes();
+  if b.byte_len() != 64 {
+    return false;
+  }
+  let mut i = 0;
+  while i < 64 {
+    match b.get(i) {
+      Some(c) => {
+        let is_digit = c >= 48 && c <= 57;
+        let is_lower_hex = c >= 97 && c <= 102;
+        if !is_digit && !is_lower_hex {
+          return false;
+        }
+      }
+      None => {
+        return false;
+      }
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+pub fn str_lt(a: &String, b: &String) -> Bool
+  intent "2つの文字列をUTF-8バイト辞書順で比較する（a < b なら true）"
+  requires none
+  ensures none
+  effects none
+{
+  let ab = a.as_bytes();
+  let bb = b.as_bytes();
+  let alen = ab.byte_len();
+  let blen = bb.byte_len();
+  let mut n = alen;
+  if blen < n {
+    n = blen;
+  }
+  let mut i = 0;
+  while i < n {
+    let mut ca = 0;
+    let mut cb = 0;
+    match ab.get(i) {
+      Some(v) => {
+        ca = v;
+      }
+      None => {}
+    }
+    match bb.get(i) {
+      Some(v) => {
+        cb = v;
+      }
+      None => {}
+    }
+    if ca < cb {
+      return true;
+    }
+    if ca > cb {
+      return false;
+    }
+    i = i + 1;
+  }
+  return alen < blen;
+}
+
+// --- 数学補助 ---
+
+pub fn is_finite_f(x: Float) -> Bool
+  intent "Float値が有限（NaN・無限大でない）か判定する"
+  requires none
+  ensures none
+  effects none
+{
+  return (Float.to_bits(x) & 0x7FF0000000000000) != 0x7FF0000000000000;
+}
+
+pub fn norm_zero(x: Float) -> Float
+  intent "負のゼロを正のゼロへ正規化する"
+  requires none
+  ensures none
+  effects none
+{
+  if x == 0.0 {
+    return 0.0;
+  }
+  return x;
+}
+
+pub fn abs_f(x: Float) -> Float
+  intent "Float値の絶対値を返す"
+  requires none
+  ensures none
+  effects none
+{
+  if x < 0.0 {
+    return 0.0 - x;
+  }
+  return x;
+}
+
+fn f_norm_exp(bits: Int) -> Int
+  intent "有限で0でない正のFloatビット列から正規化バイアス付き指数を返す（非正規数は0以下）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut e = bits >> 52;
+  if e == 0 {
+    let mut m = bits;
+    e = 1;
+    while m < 0x10000000000000 {
+      m = m << 1;
+      e = e - 1;
+    }
+  }
+  return e;
+}
+
+fn f_norm_mant(bits: Int) -> Int
+  intent "有限で0でない正のFloatビット列から53ビット正規化仮数を返す"
+  requires none
+  ensures none
+  effects none
+{
+  if (bits >> 52) != 0 {
+    return (bits & 0xFFFFFFFFFFFFF) | 0x10000000000000;
+  }
+  let mut m = bits;
+  while m < 0x10000000000000 {
+    m = m << 1;
+  }
+  return m;
+}
+
+pub fn fmod_f(x: Float, y: Float) -> Float
+  intent "IEEE 754 ビット列による有限時間・厳密な浮動小数点剰余（x mod y）を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let xb = Float.to_bits(x);
+  let yb = Float.to_bits(y);
+  let ax = xb & 0x7FFFFFFFFFFFFFFF;
+  let ay = yb & 0x7FFFFFFFFFFFFFFF;
+  let sign = xb & Int.min_value();
+  if ay == 0 || ay >= 0x7FF0000000000000 || ax >= 0x7FF0000000000000 {
+    return (0.0 / 0.0);
+  }
+  if ax <= ay {
+    if ax == ay {
+      return Float.from_bits(sign);
+    }
+    return x;
+  }
+  let mut e = f_norm_exp(ax);
+  let ey = f_norm_exp(ay);
+  let mut mx = f_norm_mant(ax);
+  let my = f_norm_mant(ay);
+  while e > ey {
+    let d = mx - my;
+    if d >= 0 {
+      if d == 0 {
+        return Float.from_bits(sign);
+      }
+      mx = d;
+    }
+    mx = mx << 1;
+    e = e - 1;
+  }
+  let d = mx - my;
+  if d >= 0 {
+    if d == 0 {
+      return Float.from_bits(sign);
+    }
+    mx = d;
+  }
+  while mx < 0x10000000000000 {
+    mx = mx << 1;
+    e = e - 1;
+  }
+  if e > 0 {
+    return Float.from_bits(sign | ((mx - 0x10000000000000) | (e << 52)));
+  }
+  return Float.from_bits(sign | (mx >> (1 - e)));
+}
+
+pub fn sqrt_f(x: Float) -> Float
+  intent "IEEE 754 指数正規化とニュートン法でスケール非依存に平方根を求める"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(x) || x < 0.0 {
+    return (0.0 / 0.0);
+  }
+  if x == 0.0 {
+    return 0.0;
+  }
+  let bits = Float.to_bits(x);
+  let mut e = f_norm_exp(bits) - 1023;
+  let mant = f_norm_mant(bits);
+  // m in [1.0, 2.0)
+  let mut m = Float.from_bits((1023 << 52) | (mant - 0x10000000000000));
+  if (e & 1) != 0 {
+    m = m * 2.0;
+    e = e - 1;
+  }
+  let half_e = e >> 1;
+  // m in [1.0, 4.0) なので初期値 1.5 から 12 回で IEEE 754 binary64 全精度に収束する
+  let mut g = 1.5;
+  let mut i = 0;
+  while i < 12 {
+    g = 0.5 * (g + m / g);
+    i = i + 1;
+  }
+  let gb = Float.to_bits(g);
+  return Float.from_bits(gb + (half_e << 52));
+}
+
+fn wrap_deg_to_rad(deg: Float) -> Float
+  intent "度数法の角を剰余で [-180, 180] へ有限時間で正規化しラジアンへ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(deg) {
+    return (0.0 / 0.0);
+  }
+  let mut d = fmod_f(deg, 360.0);
+  if !is_finite_f(d) {
+    return (0.0 / 0.0);
+  }
+  if d > 180.0 {
+    d = d - 360.0;
+  }
+  if d < -180.0 {
+    d = d + 360.0;
+  }
+  let pi = 3.141592653589793;
+  return d * pi / 180.0;
+}
+
+pub fn sin_deg(deg: Float) -> Float
+  intent "度数法の正弦を有限時間正規化とテイラー級数で求める"
+  requires none
+  ensures none
+  effects none
+{
+  let x = wrap_deg_to_rad(deg);
+  if !is_finite_f(x) {
+    return (0.0 / 0.0);
+  }
+  let x2 = x * x;
+  let mut term = x;
+  let mut sum = x;
+  let mut k = 1;
+  while k <= 9 {
+    let d1 = to_float(2 * k);
+    let d2 = to_float(2 * k + 1);
+    term = (0.0 - term) * x2 / (d1 * d2);
+    sum = sum + term;
+    k = k + 1;
+  }
+  return sum;
+}
+
+pub fn cos_deg(deg: Float) -> Float
+  intent "度数法の余弦を有限時間正規化とテイラー級数で求める"
+  requires none
+  ensures none
+  effects none
+{
+  let x = wrap_deg_to_rad(deg);
+  if !is_finite_f(x) {
+    return (0.0 / 0.0);
+  }
+  let x2 = x * x;
+  let mut term = 1.0;
+  let mut sum = 1.0;
+  let mut k = 1;
+  while k <= 9 {
+    let d1 = to_float(2 * k - 1);
+    let d2 = to_float(2 * k);
+    term = (0.0 - term) * x2 / (d1 * d2);
+    sum = sum + term;
+    k = k + 1;
+  }
+  return sum;
+}
+
+// --- JSON ノードビルダー ---
+
+pub fn b_null(b: &mut List<JsonNode>) -> Int
+  intent "nullノードを追加する"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Null);
+  return b.len() - 1;
+}
+
+pub fn b_bool(b: &mut List<JsonNode>, v: Bool) -> Int
+  intent "真偽値ノードを追加する"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Bool(v));
+  return b.len() - 1;
+}
+
+pub fn b_int(b: &mut List<JsonNode>, v: Int) -> Int
+  intent "整数ノードを追加する"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Int(v));
+  return b.len() - 1;
+}
+
+pub fn b_float(b: &mut List<JsonNode>, v: Float) -> Int
+  intent "浮動小数点ノードを追加する（-0.0は0.0へ正規化）"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Float(norm_zero(v)));
+  return b.len() - 1;
+}
+
+pub fn b_str(b: &mut List<JsonNode>, v: String) -> Int
+  intent "文字列ノードを追加する"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Str(v));
+  return b.len() - 1;
+}
+
+pub fn b_arr(b: &mut List<JsonNode>, items: List<Int>) -> Int
+  intent "配列ノードを追加する"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Array(items));
+  return b.len() - 1;
+}
+
+pub fn b_obj(b: &mut List<JsonNode>, fields: List<JsonField>) -> Int
+  intent "オブジェクトノードを追加する"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Object(fields));
+  return b.len() - 1;
+}
+
+pub fn empty_fields() -> List<JsonField>
+  intent "空のJSONフィールド一覧を返す"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+pub fn empty_ints() -> List<Int>
+  intent "空の整数一覧を返す"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+pub fn empty_warp_grid() -> WarpGridSpec
+  intent "ダミーの空ワープ格子を返す"
+  requires none
+  ensures none
+  effects none
+{
+  return WarpGridSpec { x_min: 0.0, x_max: 1.0, y_min: 0.0, y_max: 1.0, keys: List.new() };
+}
+
+// --- 正規化（キー辞書順ソート）とダイジェスト ---
+
+fn int_in_list(xs: &List<Int>, v: Int) -> Bool
+  intent "整数一覧に値が含まれるか判定する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < xs.len() {
+    match xs.get(i) {
+      Some(x) => {
+        if x == v {
+          return true;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn sort_fields(fields: &List<JsonField>) -> List<JsonField>
+  intent "JSONオブジェクトのフィールドをキー名のUTF-8辞書順へ並べ替える"
+  requires none
+  ensures none
+  effects none
+{
+  let n = fields.len();
+  let mut used = empty_ints();
+  let mut out = empty_fields();
+  let mut step = 0;
+  while step < n {
+    let mut best_i = -1;
+    let mut best_name = "";
+    let mut best_idx = 0;
+    let mut i = 0;
+    while i < n {
+      if !int_in_list(&used, i) {
+        match fields.get(i) {
+          Some(f) => {
+            let fname = f.name();
+            if best_i < 0 || str_lt(&fname, &best_name) {
+              best_i = i;
+              best_name = fname;
+              best_idx = f.index();
+            }
+          }
+          None => {}
+        }
+      }
+      i = i + 1;
+    }
+    if best_i >= 0 {
+      used.push(best_i);
+      out.push(JsonField.new(best_name, best_idx));
+    }
+    step = step + 1;
+  }
+  return out;
+}
+
+pub fn copy_canonical(b: &mut List<JsonNode>, nodes: &List<JsonNode>, idx: Int) -> Int
+  intent "JsonNode部分木をキー辞書順・-0.0正規化で新しいノード表へ写す"
+  requires none
+  ensures none
+  effects none
+{
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Null => {
+          return b_null(&mut b);
+        }
+        JsonNode.Bool(v) => {
+          return b_bool(&mut b, v);
+        }
+        JsonNode.Int(v) => {
+          return b_int(&mut b, v);
+        }
+        JsonNode.Float(v) => {
+          return b_float(&mut b, v);
+        }
+        JsonNode.Str(v) => {
+          return b_str(&mut b, v.clone());
+        }
+        JsonNode.Array(items) => {
+          let mut copied = empty_ints();
+          let mut i = 0;
+          while i < items.len() {
+            match items.get(i) {
+              Some(ci) => {
+                copied.push(copy_canonical(&mut b, &nodes, ci));
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+          return b_arr(&mut b, copied);
+        }
+        JsonNode.Object(fields) => {
+          let sorted = sort_fields(&fields);
+          let mut copied = empty_fields();
+          let mut i = 0;
+          while i < sorted.len() {
+            match sorted.get(i) {
+              Some(f) => {
+                let child = copy_canonical(&mut b, &nodes, f.index());
+                copied.push(JsonField.new(f.name(), child));
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+          return b_obj(&mut b, copied);
+        }
+      }
+    }
+    None => {
+      return b_null(&mut b);
+    }
+  }
+  return b_null(&mut b);
+}
+
+pub fn compute_envelope_digest(format: String, version: Int, nodes: &List<JsonNode>, spec_idx: Int) -> Result<String, String>
+  intent "digest欄を除いた正規トップレベルJSONのSHA-256（64文字小文字hex）を計算する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut b = List.new();
+  let fmt_i = b_str(&mut b, format);
+  let spec_i = copy_canonical(&mut b, &nodes, spec_idx);
+  let ver_i = b_int(&mut b, version);
+  let mut fields = empty_fields();
+  // キー辞書順: format < spec < version
+  fields.push(JsonField.new("format", fmt_i));
+  fields.push(JsonField.new("spec", spec_i));
+  fields.push(JsonField.new("version", ver_i));
+  let root = b_obj(&mut b, fields);
+  let val = JsonValue.new(b, root);
+  match json.stringify(&val) {
+    Ok(bytes) => {
+      let digest = sha256(&bytes);
+      return Ok(bytes_to_hex(&digest));
+    }
+    Err(_) => {
+      return Err("正規JSONのシリアライズに失敗した");
+    }
+  }
+  return Err("正規JSONのシリアライズに失敗した");
+}
+
+// --- MotionSpec -> JsonNode 変換 ---
+
+fn build_vec2(b: &mut List<JsonNode>, v: &Vec2) -> Int
+  intent "Vec2を2要素配列JSONへ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut items = empty_ints();
+  items.push(b_float(&mut b, v.x));
+  items.push(b_float(&mut b, v.y));
+  return b_arr(&mut b, items);
+}
+
+pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
+  intent "MotionSpecをJsonNodeツリーへ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  // assets
+  let mut assets_arr = empty_ints();
+  let mut i = 0;
+  while i < s.assets.len() {
+    match s.assets.get(i) {
+      Some(a) => {
+        let id_i = b_str(&mut b, a.id.clone());
+        let h_i = b_str(&mut b, a.sha256.clone());
+        let mut flds = empty_fields();
+        flds.push(JsonField.new("id", id_i));
+        flds.push(JsonField.new("sha256", h_i));
+        assets_arr.push(b_obj(&mut b, flds));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let assets_i = b_arr(&mut b, assets_arr);
+
+  // parameters
+  let mut params_arr = empty_ints();
+  i = 0;
+  while i < s.parameters.len() {
+    match s.parameters.get(i) {
+      Some(p) => {
+        let def_i = b_float(&mut b, p.default_val);
+        let id_i = b_str(&mut b, p.id.clone());
+        let max_i = b_float(&mut b, p.max);
+        let min_i = b_float(&mut b, p.min);
+        let ty_i = b_str(&mut b, p.param_type.clone());
+        let u_i = b_str(&mut b, p.unit.clone());
+        let mut flds = empty_fields();
+        flds.push(JsonField.new("default", def_i));
+        flds.push(JsonField.new("id", id_i));
+        flds.push(JsonField.new("max", max_i));
+        flds.push(JsonField.new("min", min_i));
+        flds.push(JsonField.new("type", ty_i));
+        flds.push(JsonField.new("unit", u_i));
+        params_arr.push(b_obj(&mut b, flds));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let params_i = b_arr(&mut b, params_arr);
+
+  // input_mappings
+  let mut maps_arr = empty_ints();
+  i = 0;
+  while i < s.input_mappings.len() {
+    match s.input_mappings.get(i) {
+      Some(m) => {
+        let mut ks = empty_ints();
+        let mut j = 0;
+        while j < m.keys.len() {
+          match m.keys.get(j) {
+            Some(k) => {
+              let in_i = b_float(&mut b, k.input);
+              let val_i = b_float(&mut b, k.value);
+              let mut kfs = empty_fields();
+              kfs.push(JsonField.new("input", in_i));
+              kfs.push(JsonField.new("value", val_i));
+              ks.push(b_obj(&mut b, kfs));
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        let id_i = b_str(&mut b, m.id.clone());
+        let imax_i = b_float(&mut b, m.input_max);
+        let imin_i = b_float(&mut b, m.input_min);
+        let iname_i = b_str(&mut b, m.input_name.clone());
+        let ks_i = b_arr(&mut b, ks);
+        let tp_i = b_str(&mut b, m.target_param_id.clone());
+        let mut flds = empty_fields();
+        flds.push(JsonField.new("id", id_i));
+        flds.push(JsonField.new("input_max", imax_i));
+        flds.push(JsonField.new("input_min", imin_i));
+        flds.push(JsonField.new("input_name", iname_i));
+        flds.push(JsonField.new("keys", ks_i));
+        flds.push(JsonField.new("target_param_id", tp_i));
+        maps_arr.push(b_obj(&mut b, flds));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let maps_i = b_arr(&mut b, maps_arr);
+
+  // meshes
+  let mut meshes_arr = empty_ints();
+  i = 0;
+  while i < s.meshes.len() {
+    match s.meshes.get(i) {
+      Some(m) => {
+        let mut vs = empty_ints();
+        let mut j = 0;
+        while j < m.vertices.len() {
+          match m.vertices.get(j) {
+            Some(v) => {
+              vs.push(build_vec2(&mut b, &v));
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        let mut ts = empty_ints();
+        j = 0;
+        while j < m.triangles.len() {
+          match m.triangles.get(j) {
+            Some(t) => {
+              let mut tri_items = empty_ints();
+              tri_items.push(b_int(&mut b, t.a));
+              tri_items.push(b_int(&mut b, t.b));
+              tri_items.push(b_int(&mut b, t.c));
+              ts.push(b_arr(&mut b, tri_items));
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        let id_i = b_str(&mut b, m.id.clone());
+        let ts_i = b_arr(&mut b, ts);
+        let vs_i = b_arr(&mut b, vs);
+        let mut flds = empty_fields();
+        flds.push(JsonField.new("id", id_i));
+        flds.push(JsonField.new("triangles", ts_i));
+        flds.push(JsonField.new("vertices", vs_i));
+        meshes_arr.push(b_obj(&mut b, flds));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let meshes_i = b_arr(&mut b, meshes_arr);
+
+  // deformers
+  let mut defs_arr = empty_ints();
+  i = 0;
+  while i < s.deformers.len() {
+    match s.deformers.get(i) {
+      Some(d) => {
+        let mut tks = empty_ints();
+        let mut j = 0;
+        while j < d.transform_keys.len() {
+          match d.transform_keys.get(j) {
+            Some(tk) => {
+              let dz_i = b_float(&mut b, tk.dz);
+              let p_i = b_float(&mut b, tk.param);
+              let r_i = b_float(&mut b, tk.rot_deg);
+              let sx_i = b_float(&mut b, tk.sx);
+              let sy_i = b_float(&mut b, tk.sy);
+              let tx_i = b_float(&mut b, tk.tx);
+              let ty_i = b_float(&mut b, tk.ty);
+              let mut kfs = empty_fields();
+              kfs.push(JsonField.new("dz", dz_i));
+              kfs.push(JsonField.new("param", p_i));
+              kfs.push(JsonField.new("rot_deg", r_i));
+              kfs.push(JsonField.new("sx", sx_i));
+              kfs.push(JsonField.new("sy", sy_i));
+              kfs.push(JsonField.new("tx", tx_i));
+              kfs.push(JsonField.new("ty", ty_i));
+              tks.push(b_obj(&mut b, kfs));
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        let mut wg_i = b_null(&mut b);
+        if d.has_warp {
+          let mut wks = empty_ints();
+          j = 0;
+          while j < d.warp_grid.keys.len() {
+            match d.warp_grid.keys.get(j) {
+              Some(wk) => {
+                let mut offs = empty_ints();
+                offs.push(build_vec2(&mut b, &wk.o00));
+                offs.push(build_vec2(&mut b, &wk.o10));
+                offs.push(build_vec2(&mut b, &wk.o01));
+                offs.push(build_vec2(&mut b, &wk.o11));
+                let offs_i = b_arr(&mut b, offs);
+                let p_i = b_float(&mut b, wk.param);
+                let mut wfs = empty_fields();
+                wfs.push(JsonField.new("offsets", offs_i));
+                wfs.push(JsonField.new("param", p_i));
+                wks.push(b_obj(&mut b, wfs));
+              }
+              None => {}
+            }
+            j = j + 1;
+          }
+          let wks_i = b_arr(&mut b, wks);
+          let xmax_i = b_float(&mut b, d.warp_grid.x_max);
+          let xmin_i = b_float(&mut b, d.warp_grid.x_min);
+          let ymax_i = b_float(&mut b, d.warp_grid.y_max);
+          let ymin_i = b_float(&mut b, d.warp_grid.y_min);
+          let mut gfs = empty_fields();
+          gfs.push(JsonField.new("keys", wks_i));
+          gfs.push(JsonField.new("x_max", xmax_i));
+          gfs.push(JsonField.new("x_min", xmin_i));
+          gfs.push(JsonField.new("y_max", ymax_i));
+          gfs.push(JsonField.new("y_min", ymin_i));
+          wg_i = b_obj(&mut b, gfs);
+        }
+        let id_i = b_str(&mut b, d.id.clone());
+        let kind_i = b_str(&mut b, d.kind.clone());
+        let pid_i = b_str(&mut b, d.param_id.clone());
+        let par_i = b_str(&mut b, d.parent_id.clone());
+        let tks_i = b_arr(&mut b, tks);
+        let mut flds = empty_fields();
+        flds.push(JsonField.new("id", id_i));
+        flds.push(JsonField.new("kind", kind_i));
+        flds.push(JsonField.new("param_id", pid_i));
+        flds.push(JsonField.new("parent_id", par_i));
+        flds.push(JsonField.new("transform_keys", tks_i));
+        flds.push(JsonField.new("warp_grid", wg_i));
+        defs_arr.push(b_obj(&mut b, flds));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let defs_i = b_arr(&mut b, defs_arr);
+
+  // parts
+  let mut parts_arr = empty_ints();
+  i = 0;
+  while i < s.parts.len() {
+    match s.parts.get(i) {
+      Some(pt) => {
+        let ah_i = b_str(&mut b, pt.asset_hash.clone());
+        let ai_i = b_str(&mut b, pt.asset_id.clone());
+        let di_i = b_str(&mut b, pt.deformer_id.clone());
+        let do_i = b_float(&mut b, pt.draw_order);
+        let id_i = b_str(&mut b, pt.id.clone());
+        let mi_i = b_str(&mut b, pt.mesh_id.clone());
+        let mut flds = empty_fields();
+        flds.push(JsonField.new("asset_hash", ah_i));
+        flds.push(JsonField.new("asset_id", ai_i));
+        flds.push(JsonField.new("deformer_id", di_i));
+        flds.push(JsonField.new("draw_order", do_i));
+        flds.push(JsonField.new("id", id_i));
+        flds.push(JsonField.new("mesh_id", mi_i));
+        parts_arr.push(b_obj(&mut b, flds));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let parts_i = b_arr(&mut b, parts_arr);
+
+  // physics
+  let mut phys_arr = empty_ints();
+  i = 0;
+  while i < s.physics.len() {
+    match s.physics.get(i) {
+      Some(ph) => {
+        let damp_i = b_float(&mut b, ph.damping);
+        let dt_i = b_float(&mut b, ph.dt);
+        let id_i = b_str(&mut b, ph.id.clone());
+        let ig_i = b_float(&mut b, ph.input_gain);
+        let ip_i = b_str(&mut b, ph.input_param_id.clone());
+        let int_i = b_str(&mut b, ph.integrator.clone());
+        let mass_i = b_float(&mut b, ph.mass);
+        let ma_i = b_float(&mut b, ph.max_acceleration);
+        let md_i = b_float(&mut b, ph.max_displacement);
+        let mv_i = b_float(&mut b, ph.max_velocity);
+        let mod_i = b_str(&mut b, ph.model.clone());
+        let st_i = b_float(&mut b, ph.stiffness);
+        let tp_i = b_str(&mut b, ph.target_param_id.clone());
+        let mut flds = empty_fields();
+        flds.push(JsonField.new("damping", damp_i));
+        flds.push(JsonField.new("dt", dt_i));
+        flds.push(JsonField.new("id", id_i));
+        flds.push(JsonField.new("input_gain", ig_i));
+        flds.push(JsonField.new("input_param_id", ip_i));
+        flds.push(JsonField.new("integrator", int_i));
+        flds.push(JsonField.new("mass", mass_i));
+        flds.push(JsonField.new("max_acceleration", ma_i));
+        flds.push(JsonField.new("max_displacement", md_i));
+        flds.push(JsonField.new("max_velocity", mv_i));
+        flds.push(JsonField.new("model", mod_i));
+        flds.push(JsonField.new("stiffness", st_i));
+        flds.push(JsonField.new("target_param_id", tp_i));
+        phys_arr.push(b_obj(&mut b, flds));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let phys_i = b_arr(&mut b, phys_arr);
+
+  // invariants
+  let mut ord_arr = empty_ints();
+  i = 0;
+  while i < s.invariants.order_invariants.len() {
+    match s.invariants.order_invariants.get(i) {
+      Some(oi) => {
+        let bp_i = b_str(&mut b, oi.back_part_id.clone());
+        let fp_i = b_str(&mut b, oi.front_part_id.clone());
+        let mut ofs = empty_fields();
+        ofs.push(JsonField.new("back_part_id", bp_i));
+        ofs.push(JsonField.new("front_part_id", fp_i));
+        ord_arr.push(b_obj(&mut b, ofs));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let msr_i = b_float(&mut b, s.invariants.max_stretch_ratio);
+  let ord_i = b_arr(&mut b, ord_arr);
+  let mut inv_fs = empty_fields();
+  inv_fs.push(JsonField.new("max_stretch_ratio", msr_i));
+  inv_fs.push(JsonField.new("order_invariants", ord_i));
+  let inv_i = b_obj(&mut b, inv_fs);
+
+  // validation
+  let gs_i = b_int(&mut b, s.validation.grid_steps);
+  let ps_i = b_int(&mut b, s.validation.physics_steps);
+  let rs_i = b_int(&mut b, s.validation.random_samples);
+  let rseed_i = b_int(&mut b, s.validation.random_seed);
+  let mut val_fs = empty_fields();
+  val_fs.push(JsonField.new("grid_steps", gs_i));
+  val_fs.push(JsonField.new("physics_steps", ps_i));
+  val_fs.push(JsonField.new("random_samples", rs_i));
+  val_fs.push(JsonField.new("random_seed", rseed_i));
+  let val_i = b_obj(&mut b, val_fs);
+
+  let name_i = b_str(&mut b, s.name.clone());
+  let mut spec_fs = empty_fields();
+  spec_fs.push(JsonField.new("assets", assets_i));
+  spec_fs.push(JsonField.new("deformers", defs_i));
+  spec_fs.push(JsonField.new("input_mappings", maps_i));
+  spec_fs.push(JsonField.new("invariants", inv_i));
+  spec_fs.push(JsonField.new("meshes", meshes_i));
+  spec_fs.push(JsonField.new("name", name_i));
+  spec_fs.push(JsonField.new("parameters", params_i));
+  spec_fs.push(JsonField.new("parts", parts_i));
+  spec_fs.push(JsonField.new("physics", phys_i));
+  spec_fs.push(JsonField.new("validation", val_i));
+  return b_obj(&mut b, spec_fs);
+}
+
+pub fn export_spec_json(s: &MotionSpec) -> Result<String, String>
+  intent "MotionSpecをダイジェスト付きの決定的仕様一覧JSON文字列へ書き出す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut tmp = List.new();
+  let spec_node = build_spec_node(&mut tmp, &s);
+  match compute_envelope_digest("karakuri-spec", 1, &tmp, spec_node) {
+    Ok(digest) => {
+      let mut out_nodes = List.new();
+      let d_i = b_str(&mut out_nodes, digest);
+      let f_i = b_str(&mut out_nodes, "karakuri-spec");
+      let s_i = copy_canonical(&mut out_nodes, &tmp, spec_node);
+      let v_i = b_int(&mut out_nodes, 1);
+      let mut root_fs = empty_fields();
+      root_fs.push(JsonField.new("digest", d_i));
+      root_fs.push(JsonField.new("format", f_i));
+      root_fs.push(JsonField.new("spec", s_i));
+      root_fs.push(JsonField.new("version", v_i));
+      let root = b_obj(&mut out_nodes, root_fs);
+      let val = JsonValue.new(out_nodes, root);
+      match json.stringify(&val) {
+        Ok(bytes) => {
+          return Ok(bytes.to_string_utf8().unwrap_or(""));
+        }
+        Err(_) => {
+          return Err("JSON書き出しに失敗した");
+        }
+      }
+    }
+    Err(e) => {
+      return Err(e);
+    }
+  }
+  return Err("JSON書き出しに失敗した");
+}
