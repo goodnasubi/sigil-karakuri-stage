@@ -1,0 +1,2037 @@
+module karakuri.ref_eval
+  targets server
+  trust none
+
+// Karakuri 段2-1: Sigil 参照実装（frame 評価出力）。
+// ADR 0002 決定 3・決定 4 に従い、karakuri-spec v2 の仕様一覧 JSON と任意のパラメータ値マップを受け取り、
+// ダイジェスト・版番号・構造・パラメータ範囲を再検査したうえで、
+// タイブレーク規則（effective_draw_order -> 基準 draw_order -> part_id の UTF-8 バイト辞書順）に従い
+// FrameDrawList 相当の決定的な JSON を標準出力へ出力する。
+// 終了コード: 0=正常出力, 1=パラメータ違反または非有限評価結果, 2=入力破損・版非対応・ダイジェスト不一致・仕様構造不正。
+
+use karakuri.types.b_arr;
+use karakuri.types.b_float;
+use karakuri.types.b_int;
+use karakuri.types.b_obj;
+use karakuri.types.b_str;
+use karakuri.types.cat;
+use karakuri.types.compute_envelope_digest;
+use karakuri.types.cos_deg;
+use karakuri.types.empty_fields;
+use karakuri.types.empty_ints;
+use karakuri.types.is_finite_f;
+use karakuri.types.is_hex64;
+use karakuri.types.sin_deg;
+use karakuri.types.str_lt;
+
+// --- 内部データ構造 ---
+
+struct RAsset {
+  id: String,
+  sha256: String,
+}
+
+struct RParam {
+  id: String,
+  param_type: String,
+  min: Float,
+  max: Float,
+  default_val: Float,
+}
+
+struct RVec2 {
+  x: Float,
+  y: Float,
+}
+
+struct RTri {
+  a: Int,
+  b: Int,
+  c: Int,
+}
+
+struct RMesh {
+  id: String,
+  vertices: List<RVec2>,
+  uvs: List<RVec2>,
+  triangles: List<RTri>,
+}
+
+struct RTransformKey {
+  param: Float,
+  tx: Float,
+  ty: Float,
+  rot_deg: Float,
+  sx: Float,
+  sy: Float,
+  dz: Float,
+}
+
+struct RWarpKey {
+  param: Float,
+  o00: RVec2,
+  o10: RVec2,
+  o01: RVec2,
+  o11: RVec2,
+}
+
+struct RWarpGrid {
+  x_min: Float,
+  x_max: Float,
+  y_min: Float,
+  y_max: Float,
+  keys: List<RWarpKey>,
+}
+
+struct RDeformer {
+  id: String,
+  kind: String,
+  parent_id: String,
+  param_id: String,
+  transform_keys: List<RTransformKey>,
+  has_warp: Bool,
+  warp_grid: RWarpGrid,
+}
+
+struct RPart {
+  id: String,
+  asset_id: String,
+  asset_hash: String,
+  mesh_id: String,
+  deformer_id: String,
+  draw_order: Float,
+  opacity: Float,
+}
+
+struct RPhysics {
+  id: String,
+  dt: Float,
+}
+
+struct RTolerance {
+  abs: Float,
+  rel: Float,
+}
+
+struct RConformance {
+  ref_name: String,
+  ref_version: String,
+  ref_digest: String,
+  tol_vertex_position: RTolerance,
+  tol_parameter_value: RTolerance,
+  tol_physics_output: RTolerance,
+  tol_draw_order: RTolerance,
+}
+
+struct RSpec {
+  name: String,
+  step_dt: Float,
+  conformance: RConformance,
+  assets: List<RAsset>,
+  parameters: List<RParam>,
+  meshes: List<RMesh>,
+  deformers: List<RDeformer>,
+  parts: List<RPart>,
+  physics: List<RPhysics>,
+}
+
+struct DrawCmd {
+  part_id: String,
+  asset_id: String,
+  asset_sha256: String,
+  base_draw_order: Float,
+  draw_order: Float,
+  opacity: Float,
+  vertices: List<RVec2>,
+  uvs: List<RVec2>,
+  triangles: List<RTri>,
+}
+
+struct RefOutput {
+  json: String,
+  code: Int,
+}
+
+// --- JSON 読み取り補助 ---
+
+fn find_field(nodes: &List<JsonNode>, obj_idx: Int, key: String) -> Int
+  intent "JSONオブジェクトから指定キーの子ノード番号を返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  match nodes.get(obj_idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Object(fields) => {
+          let mut i = 0;
+          while i < fields.len() {
+            match fields.get(i) {
+              Some(f) => {
+                if f.name() == key {
+                  return f.index();
+                }
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return -1;
+}
+
+fn as_str(nodes: &List<JsonNode>, idx: Int) -> Option<String>
+  intent "ノードを文字列として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Str(s) => {
+          return Some(s.clone());
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn as_int(nodes: &List<JsonNode>, idx: Int) -> Option<Int>
+  intent "ノードを整数として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Int(v) => {
+          return Some(v);
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn as_float(nodes: &List<JsonNode>, idx: Int) -> Option<Float>
+  intent "ノードを有限な浮動小数点数として読む（整数も許容）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Float(v) => {
+          if is_finite_f(v) {
+            return Some(v);
+          }
+          return None;
+        }
+        JsonNode.Int(v) => {
+          return Some(to_float(v));
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn is_null(nodes: &List<JsonNode>, idx: Int) -> Bool
+  intent "ノードが null か判定する"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return false;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Null => {
+          return true;
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return false;
+}
+
+fn is_object(nodes: &List<JsonNode>, idx: Int) -> Bool
+  intent "ノードがオブジェクトか判定する"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return false;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Object(_) => {
+          return true;
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return false;
+}
+
+fn as_array(nodes: &List<JsonNode>, idx: Int) -> Option<List<Int>>
+  intent "ノードを配列の要素インデックス一覧として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Array(items) => {
+          let mut out = empty_ints();
+          let mut i = 0;
+          while i < items.len() {
+            match items.get(i) {
+              Some(v) => {
+                out.push(v);
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+          return Some(out);
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn req_str(nodes: &List<JsonNode>, obj: Int, key: String) -> Result<String, String>
+  intent "必須の文字列フィールドを読む"
+  requires none
+  ensures none
+  effects none
+{
+  match as_str(&nodes, find_field(&nodes, obj, key.clone())) {
+    Some(v) => {
+      return Ok(v);
+    }
+    None => {
+      return Err(cat("文字列フィールドが欠落または型不正: ", key));
+    }
+  }
+  return Err("文字列フィールドが欠落または型不正");
+}
+
+fn req_float(nodes: &List<JsonNode>, obj: Int, key: String) -> Result<Float, String>
+  intent "必須の有限数値フィールドを読む"
+  requires none
+  ensures none
+  effects none
+{
+  match as_float(&nodes, find_field(&nodes, obj, key.clone())) {
+    Some(v) => {
+      return Ok(v);
+    }
+    None => {
+      return Err(cat("数値フィールドが欠落または型不正: ", key));
+    }
+  }
+  return Err("数値フィールドが欠落または型不正");
+}
+
+fn parse_vec2(nodes: &List<JsonNode>, idx: Int) -> Result<RVec2, String>
+  intent "2要素数値配列を RVec2 として読む"
+  requires none
+  ensures none
+  effects none
+{
+  match as_array(&nodes, idx) {
+    Some(items) => {
+      if items.len() != 2 {
+        return Err("2要素配列である必要がある");
+      }
+      let mut x_idx = -1;
+      let mut y_idx = -1;
+      match items.get(0) {
+        Some(v) => {
+          x_idx = v;
+        }
+        None => {}
+      }
+      match items.get(1) {
+        Some(v) => {
+          y_idx = v;
+        }
+        None => {}
+      }
+      match as_float(&nodes, x_idx) {
+        Some(x) => {
+          match as_float(&nodes, y_idx) {
+            Some(y) => {
+              return Ok(RVec2 { x: x, y: y });
+            }
+            None => {
+              return Err("y座標が有限数値でない");
+            }
+          }
+        }
+        None => {
+          return Err("x座標が有限数値でない");
+        }
+      }
+    }
+    None => {
+      return Err("座標が配列でない");
+    }
+  }
+  return Err("座標の読込失敗");
+}
+
+fn dummy_warp() -> RWarpGrid
+  intent "空のワープ格子を返す"
+  requires none
+  ensures none
+  effects none
+{
+  return RWarpGrid { x_min: 0.0, x_max: 1.0, y_min: 0.0, y_max: 1.0, keys: List.new() };
+}
+
+fn parse_tolerance(nodes: &List<JsonNode>, parent_obj: Int, key: String) -> Result<RTolerance, String>
+  intent "許容誤差オブジェクト {abs, rel} を読む"
+  requires none
+  ensures none
+  effects none
+{
+  let idx = find_field(&nodes, parent_obj, key.clone());
+  if !is_object(&nodes, idx) {
+    return Err(cat("conformance.tolerances 項目がオブジェクトでない: ", key));
+  }
+  let a = req_float(&nodes, idx, "abs")?;
+  let r = req_float(&nodes, idx, "rel")?;
+  return Ok(RTolerance { abs: a, rel: r });
+}
+
+fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<RSpec, String>
+  intent "spec JSON オブジェクトを RSpec へデコードする"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_object(&nodes, spec_idx) {
+    return Err("spec が JSON オブジェクトでない");
+  }
+  let name = req_str(&nodes, spec_idx, "name")?;
+  let step_dt = req_float(&nodes, spec_idx, "step_dt")?;
+
+  // conformance
+  let conf_idx = find_field(&nodes, spec_idx, "conformance");
+  if !is_object(&nodes, conf_idx) {
+    return Err("conformance がオブジェクトでない");
+  }
+  let ref_idx = find_field(&nodes, conf_idx, "reference_impl");
+  if !is_object(&nodes, ref_idx) {
+    return Err("conformance.reference_impl がオブジェクトでない");
+  }
+  let ref_name = req_str(&nodes, ref_idx, "name")?;
+  let ref_version = req_str(&nodes, ref_idx, "version")?;
+  let ref_digest = req_str(&nodes, ref_idx, "digest")?;
+  let tol_idx = find_field(&nodes, conf_idx, "tolerances");
+  if !is_object(&nodes, tol_idx) {
+    return Err("conformance.tolerances がオブジェクトでない");
+  }
+  let tol_vp = parse_tolerance(&nodes, tol_idx, "vertex_position")?;
+  let tol_pv = parse_tolerance(&nodes, tol_idx, "parameter_value")?;
+  let tol_po = parse_tolerance(&nodes, tol_idx, "physics_output")?;
+  let tol_do = parse_tolerance(&nodes, tol_idx, "draw_order")?;
+  let conformance = RConformance {
+    ref_name: ref_name,
+    ref_version: ref_version,
+    ref_digest: ref_digest,
+    tol_vertex_position: tol_vp,
+    tol_parameter_value: tol_pv,
+    tol_physics_output: tol_po,
+    tol_draw_order: tol_do,
+  };
+
+  // assets
+  let mut assets = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "assets")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("assets 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let h = req_str(&nodes, item, "sha256")?;
+            assets.push(RAsset { id: id, sha256: h });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("assets が配列でない");
+    }
+  }
+
+  // parameters
+  let mut parameters = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "parameters")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("parameters 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let pt = req_str(&nodes, item, "type")?;
+            let min = req_float(&nodes, item, "min")?;
+            let max = req_float(&nodes, item, "max")?;
+            let defv = req_float(&nodes, item, "default")?;
+            parameters.push(RParam { id: id, param_type: pt, min: min, max: max, default_val: defv });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("parameters が配列でない");
+    }
+  }
+
+  // meshes
+  let mut meshes = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "meshes")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("meshes 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let mut verts = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "vertices")) {
+              Some(varr) => {
+                let mut j = 0;
+                while j < varr.len() {
+                  match varr.get(j) {
+                    Some(vitem) => {
+                      let v = parse_vec2(&nodes, vitem)?;
+                      verts.push(v);
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("meshes.vertices が配列でない");
+              }
+            }
+            let mut uvs = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "uvs")) {
+              Some(uarr) => {
+                let mut j = 0;
+                while j < uarr.len() {
+                  match uarr.get(j) {
+                    Some(uitem) => {
+                      let uv = parse_vec2(&nodes, uitem)?;
+                      uvs.push(uv);
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("meshes.uvs が配列でない");
+              }
+            }
+            let mut tris = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "triangles")) {
+              Some(tarr) => {
+                let mut j = 0;
+                while j < tarr.len() {
+                  match tarr.get(j) {
+                    Some(titem) => {
+                      match as_array(&nodes, titem) {
+                        Some(ti) => {
+                          if ti.len() != 3 {
+                            return Err("triangles 要素は3要素配列である必要がある");
+                          }
+                          let mut ia = -1;
+                          let mut ib = -1;
+                          let mut ic = -1;
+                          match ti.get(0) {
+                            Some(x) => { ia = x; }
+                            None => {}
+                          }
+                          match ti.get(1) {
+                            Some(x) => { ib = x; }
+                            None => {}
+                          }
+                          match ti.get(2) {
+                            Some(x) => { ic = x; }
+                            None => {}
+                          }
+                          let mut a = 0;
+                          match as_int(&nodes, ia) {
+                            Some(v) => { a = v; }
+                            None => { return Err("三角形頂点インデックスが整数でない"); }
+                          }
+                          let mut b = 0;
+                          match as_int(&nodes, ib) {
+                            Some(v) => { b = v; }
+                            None => { return Err("三角形頂点インデックスが整数でない"); }
+                          }
+                          let mut c = 0;
+                          match as_int(&nodes, ic) {
+                            Some(v) => { c = v; }
+                            None => { return Err("三角形頂点インデックスが整数でない"); }
+                          }
+                          tris.push(RTri { a: a, b: b, c: c });
+                        }
+                        None => {
+                          return Err("triangles 要素が配列でない");
+                        }
+                      }
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("meshes.triangles が配列でない");
+              }
+            }
+            meshes.push(RMesh { id: id, vertices: verts, uvs: uvs, triangles: tris });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("meshes が配列でない");
+    }
+  }
+
+  // deformers
+  let mut deformers = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "deformers")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("deformers 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let kind = req_str(&nodes, item, "kind")?;
+            let parent_id = req_str(&nodes, item, "parent_id")?;
+            let param_id = req_str(&nodes, item, "param_id")?;
+            let mut tkeys = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "transform_keys")) {
+              Some(karr) => {
+                let mut j = 0;
+                while j < karr.len() {
+                  match karr.get(j) {
+                    Some(kitem) => {
+                      if !is_object(&nodes, kitem) {
+                        return Err("transform_keys 要素がオブジェクトでない");
+                      }
+                      let p = req_float(&nodes, kitem, "param")?;
+                      let tx = req_float(&nodes, kitem, "tx")?;
+                      let ty = req_float(&nodes, kitem, "ty")?;
+                      let rd = req_float(&nodes, kitem, "rot_deg")?;
+                      let sx = req_float(&nodes, kitem, "sx")?;
+                      let sy = req_float(&nodes, kitem, "sy")?;
+                      let dz = req_float(&nodes, kitem, "dz")?;
+                      tkeys.push(RTransformKey { param: p, tx: tx, ty: ty, rot_deg: rd, sx: sx, sy: sy, dz: dz });
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("deformers.transform_keys が配列でない");
+              }
+            }
+            let wg_idx = find_field(&nodes, item, "warp_grid");
+            let mut has_warp = false;
+            let mut wg = dummy_warp();
+            if wg_idx < 0 {
+              return Err("deformers.warp_grid が欠落している");
+            }
+            if !is_null(&nodes, wg_idx) {
+              if !is_object(&nodes, wg_idx) {
+                return Err("deformers.warp_grid が null でもオブジェクトでもない");
+              }
+              has_warp = true;
+              let xmin = req_float(&nodes, wg_idx, "x_min")?;
+              let xmax = req_float(&nodes, wg_idx, "x_max")?;
+              let ymin = req_float(&nodes, wg_idx, "y_min")?;
+              let ymax = req_float(&nodes, wg_idx, "y_max")?;
+              let mut wkeys = List.new();
+              match as_array(&nodes, find_field(&nodes, wg_idx, "keys")) {
+                Some(warr) => {
+                  let mut j = 0;
+                  while j < warr.len() {
+                    match warr.get(j) {
+                      Some(witem) => {
+                        if !is_object(&nodes, witem) {
+                          return Err("warp_grid.keys 要素がオブジェクトでない");
+                        }
+                        let p = req_float(&nodes, witem, "param")?;
+                        match as_array(&nodes, find_field(&nodes, witem, "offsets")) {
+                          Some(oarr) => {
+                            if oarr.len() != 4 {
+                              return Err("warp_grid.keys.offsets は4点固定である必要がある");
+                            }
+                            let mut i0 = -1;
+                            let mut i1 = -1;
+                            let mut i2 = -1;
+                            let mut i3 = -1;
+                            match oarr.get(0) { Some(v) => { i0 = v; } None => {} }
+                            match oarr.get(1) { Some(v) => { i1 = v; } None => {} }
+                            match oarr.get(2) { Some(v) => { i2 = v; } None => {} }
+                            match oarr.get(3) { Some(v) => { i3 = v; } None => {} }
+                            let o00 = parse_vec2(&nodes, i0)?;
+                            let o10 = parse_vec2(&nodes, i1)?;
+                            let o01 = parse_vec2(&nodes, i2)?;
+                            let o11 = parse_vec2(&nodes, i3)?;
+                            wkeys.push(RWarpKey { param: p, o00: o00, o10: o10, o01: o01, o11: o11 });
+                          }
+                          None => {
+                            return Err("warp_grid.keys.offsets が配列でない");
+                          }
+                        }
+                      }
+                      None => {}
+                    }
+                    j = j + 1;
+                  }
+                }
+                None => {
+                  return Err("warp_grid.keys が配列でない");
+                }
+              }
+              wg = RWarpGrid { x_min: xmin, x_max: xmax, y_min: ymin, y_max: ymax, keys: wkeys };
+            }
+            deformers.push(RDeformer { id: id, kind: kind, parent_id: parent_id, param_id: param_id, transform_keys: tkeys, has_warp: has_warp, warp_grid: wg });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("deformers が配列でない");
+    }
+  }
+
+  // parts
+  let mut parts = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "parts")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("parts 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let aid = req_str(&nodes, item, "asset_id")?;
+            let ah = req_str(&nodes, item, "asset_hash")?;
+            let mid = req_str(&nodes, item, "mesh_id")?;
+            let did = req_str(&nodes, item, "deformer_id")?;
+            let dord = req_float(&nodes, item, "draw_order")?;
+            let opac = req_float(&nodes, item, "opacity")?;
+            parts.push(RPart { id: id, asset_id: aid, asset_hash: ah, mesh_id: mid, deformer_id: did, draw_order: dord, opacity: opac });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("parts が配列でない");
+    }
+  }
+
+  // physics
+  let mut physics = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "physics")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("physics 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let dt = req_float(&nodes, item, "dt")?;
+            physics.push(RPhysics { id: id, dt: dt });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("physics が配列でない");
+    }
+  }
+
+  return Ok(RSpec {
+    name: name,
+    step_dt: step_dt,
+    conformance: conformance,
+    assets: assets,
+    parameters: parameters,
+    meshes: meshes,
+    deformers: deformers,
+    parts: parts,
+    physics: physics,
+  });
+}
+
+// --- 検索・検証補助 ---
+
+fn find_asset(s: &RSpec, id: String) -> Int
+  intent "assets 内の ID インデックスを返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.assets.len() {
+    match s.assets.get(i) {
+      Some(a) => {
+        if a.id == id {
+          return i;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn find_param(s: &RSpec, id: String) -> Int
+  intent "parameters 内の ID インデックスを返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.parameters.len() {
+    match s.parameters.get(i) {
+      Some(p) => {
+        if p.id == id {
+          return i;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn find_mesh(s: &RSpec, id: String) -> Int
+  intent "meshes 内の ID インデックスを返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.meshes.len() {
+    match s.meshes.get(i) {
+      Some(m) => {
+        if m.id == id {
+          return i;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn find_deformer(s: &RSpec, id: String) -> Int
+  intent "deformers 内の ID インデックスを返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.deformers.len() {
+    match s.deformers.get(i) {
+      Some(d) => {
+        if d.id == id {
+          return i;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn contains_str(xs: &List<String>, v: String) -> Bool
+  intent "文字列一覧に値が含まれるか判定する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < xs.len() {
+    match xs.get(i) {
+      Some(x) => {
+        if x == v {
+          return true;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn validate_spec_for_ref(s: &RSpec) -> Result<Int, String>
+  intent "参照実装の評価前に v2 仕様の必須条件（step_dt・conformance・参照・UV・opacity・循環・基準draw_order一意）を再検査する"
+  requires none
+  ensures none
+  effects none
+{
+  if s.name == "" {
+    return Err("spec.name が空");
+  }
+  if s.step_dt <= 0.0 {
+    return Err("spec.step_dt は正の有限値である必要がある");
+  }
+  let mut i = 0;
+  while i < s.physics.len() {
+    match s.physics.get(i) {
+      Some(ph) => {
+        if ph.dt != s.step_dt {
+          return Err(cat("physics[].dt が spec.step_dt と一致しない: ", ph.id.clone()));
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if s.conformance.ref_name == "" || s.conformance.ref_version == "" || !is_hex64(&s.conformance.ref_digest) {
+    return Err("conformance.reference_impl が不正");
+  }
+  if s.conformance.tol_vertex_position.abs < 0.0 || s.conformance.tol_vertex_position.rel < 0.0 || s.conformance.tol_parameter_value.abs < 0.0 || s.conformance.tol_parameter_value.rel < 0.0 || s.conformance.tol_physics_output.abs < 0.0 || s.conformance.tol_physics_output.rel < 0.0 || s.conformance.tol_draw_order.abs < 0.0 || s.conformance.tol_draw_order.rel < 0.0 {
+    return Err("conformance.tolerances に負の値がある");
+  }
+
+  // meshes
+  i = 0;
+  while i < s.meshes.len() {
+    match s.meshes.get(i) {
+      Some(m) => {
+        if m.vertices.len() < 3 || m.triangles.len() < 1 {
+          return Err(cat("メッシュの頂点または三角形が不足: ", m.id.clone()));
+        }
+        if m.uvs.len() != m.vertices.len() {
+          return Err(cat("メッシュのuvs長さがverticesと一致しない: ", m.id.clone()));
+        }
+        let mut ui = 0;
+        while ui < m.uvs.len() {
+          match m.uvs.get(ui) {
+            Some(uv) => {
+              if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
+                return Err(cat("メッシュのUVが [0.0, 1.0] 範囲外: ", m.id.clone()));
+              }
+            }
+            None => {}
+          }
+          ui = ui + 1;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+
+  // deformers（循環チェック）
+  i = 0;
+  while i < s.deformers.len() {
+    match s.deformers.get(i) {
+      Some(d) => {
+        if find_param(&s, d.param_id.clone()) < 0 {
+          return Err(cat("デフォーマが存在しないパラメータを参照: ", d.id.clone()));
+        }
+        let mut visited = List.new();
+        visited.push(d.id.clone());
+        let mut cur_parent = d.parent_id.clone();
+        let mut steps = 0;
+        let max_steps = s.deformers.len() + 1;
+        while cur_parent != "" && steps < max_steps {
+          if contains_str(&visited, cur_parent.clone()) {
+            return Err(cat("デフォーマに循環がある: ", d.id.clone()));
+          }
+          visited.push(cur_parent.clone());
+          let pi = find_deformer(&s, cur_parent.clone());
+          if pi < 0 {
+            return Err(cat("存在しない親デフォーマを参照: ", cur_parent));
+          }
+          match s.deformers.get(pi) {
+            Some(pd) => { cur_parent = pd.parent_id.clone(); }
+            None => { cur_parent = ""; }
+          }
+          steps = steps + 1;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+
+  // parts（素材ハッシュ・参照・不透明度・基準draw_order一意）
+  i = 0;
+  while i < s.parts.len() {
+    match s.parts.get(i) {
+      Some(pt) => {
+        if pt.opacity < 0.0 || pt.opacity > 1.0 {
+          return Err(cat("パーツのopacityが [0.0, 1.0] 範囲外: ", pt.id.clone()));
+        }
+        let ai = find_asset(&s, pt.asset_id.clone());
+        if ai < 0 {
+          return Err(cat("パーツが存在しない素材を参照: ", pt.id.clone()));
+        }
+        match s.assets.get(ai) {
+          Some(a) => {
+            if !is_hex64(&pt.asset_hash) || a.sha256 != pt.asset_hash {
+              return Err(cat("パーツの素材ハッシュが一致しない: ", pt.id.clone()));
+            }
+          }
+          None => {}
+        }
+        if find_mesh(&s, pt.mesh_id.clone()) < 0 {
+          return Err(cat("パーツが存在しないメッシュを参照: ", pt.id.clone()));
+        }
+        if pt.deformer_id != "" && find_deformer(&s, pt.deformer_id.clone()) < 0 {
+          return Err(cat("パーツが存在しないデフォーマを参照: ", pt.id.clone()));
+        }
+        let mut j = i + 1;
+        while j < s.parts.len() {
+          match s.parts.get(j) {
+            Some(pt2) => {
+              if pt.draw_order == pt2.draw_order {
+                return Err(cat("パーツの基準 draw_order が重複している: ", pt.id.clone()));
+              }
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+
+  return Ok(0);
+}
+
+// --- 補間・デフォーマ評価（checker.sigil と同一数式） ---
+
+fn lerp(a: Float, b: Float, t: Float) -> Float
+  intent "オーバーフローしない単調な線形補間を返す"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(a) || !is_finite_f(b) || !is_finite_f(t) {
+    return (0.0 / 0.0);
+  }
+  if t <= 0.0 {
+    return a;
+  }
+  if t >= 1.0 {
+    return b;
+  }
+  if (a >= 0.0 && b >= 0.0) || (a <= 0.0 && b <= 0.0) {
+    return a + (b - a) * t;
+  }
+  return a * (1.0 - t) + b * t;
+}
+
+fn seg_t(x: Float, x0: Float, x1: Float) -> Float
+  intent "区間 [x0, x1] 内での位置 x の割合をオーバーフローせずに返す"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(x) || !is_finite_f(x0) || !is_finite_f(x1) {
+    return (0.0 / 0.0);
+  }
+  let denom = x1 - x0;
+  let num = x - x0;
+  if is_finite_f(denom) && is_finite_f(num) {
+    if denom == 0.0 {
+      return 0.0;
+    }
+    return num / denom;
+  }
+  let s_denom = 0.5 * x1 - 0.5 * x0;
+  if !is_finite_f(s_denom) || s_denom == 0.0 {
+    return (0.0 / 0.0);
+  }
+  return (0.5 * x - 0.5 * x0) / s_denom;
+}
+
+fn clamp01(x: Float) -> Float
+  intent "値を [0.0, 1.0] に収める"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(x) {
+    return (0.0 / 0.0);
+  }
+  if x < 0.0 {
+    return 0.0;
+  }
+  if x > 1.0 {
+    return 1.0;
+  }
+  return x;
+}
+
+fn get_transform_key(ks: &List<RTransformKey>, idx: Int) -> RTransformKey
+  intent "変換キーリストから指定インデックスを複製して返す"
+  requires none
+  ensures none
+  effects none
+{
+  match ks.get(idx) {
+    Some(k) => {
+      return RTransformKey { param: k.param, tx: k.tx, ty: k.ty, rot_deg: k.rot_deg, sx: k.sx, sy: k.sy, dz: k.dz };
+    }
+    None => {}
+  }
+  return RTransformKey { param: 0.0, tx: 0.0, ty: 0.0, rot_deg: 0.0, sx: 1.0, sy: 1.0, dz: 0.0 };
+}
+
+fn get_warp_key(ks: &List<RWarpKey>, idx: Int) -> RWarpKey
+  intent "ワープキーリストから指定インデックスを複製して返す"
+  requires none
+  ensures none
+  effects none
+{
+  match ks.get(idx) {
+    Some(k) => {
+      return RWarpKey {
+        param: k.param,
+        o00: RVec2 { x: k.o00.x, y: k.o00.y },
+        o10: RVec2 { x: k.o10.x, y: k.o10.y },
+        o01: RVec2 { x: k.o01.x, y: k.o01.y },
+        o11: RVec2 { x: k.o11.x, y: k.o11.y },
+      };
+    }
+    None => {}
+  }
+  return RWarpKey {
+    param: 0.0,
+    o00: RVec2 { x: 0.0, y: 0.0 },
+    o10: RVec2 { x: 0.0, y: 0.0 },
+    o01: RVec2 { x: 0.0, y: 0.0 },
+    o11: RVec2 { x: 0.0, y: 0.0 },
+  };
+}
+
+fn eval_transform_key(keys: &List<RTransformKey>, p: Float) -> RTransformKey
+  intent "変換デフォーマのキー列をパラメータ値 p で区分線形補間する"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(p) {
+    let nan = (0.0 / 0.0);
+    return RTransformKey { param: nan, tx: nan, ty: nan, rot_deg: nan, sx: nan, sy: nan, dz: nan };
+  }
+  let n = keys.len();
+  if n == 0 {
+    return get_transform_key(&keys, 0);
+  }
+  let first = get_transform_key(&keys, 0);
+  if p <= first.param {
+    return first;
+  }
+  let last = get_transform_key(&keys, n - 1);
+  if p >= last.param {
+    return last;
+  }
+  let mut i = 0;
+  while i + 1 < n {
+    let k0 = get_transform_key(&keys, i);
+    let k1 = get_transform_key(&keys, i + 1);
+    if p >= k0.param && p <= k1.param {
+      let t = seg_t(p, k0.param, k1.param);
+      return RTransformKey {
+        param: p,
+        tx: lerp(k0.tx, k1.tx, t),
+        ty: lerp(k0.ty, k1.ty, t),
+        rot_deg: lerp(k0.rot_deg, k1.rot_deg, t),
+        sx: lerp(k0.sx, k1.sx, t),
+        sy: lerp(k0.sy, k1.sy, t),
+        dz: lerp(k0.dz, k1.dz, t),
+      };
+    }
+    i = i + 1;
+  }
+  return last;
+}
+
+fn eval_warp_key(keys: &List<RWarpKey>, p: Float) -> RWarpKey
+  intent "ワープデフォーマのキー列をパラメータ値 p で区分線形補間する"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(p) {
+    let nan = (0.0 / 0.0);
+    return RWarpKey {
+      param: nan,
+      o00: RVec2 { x: nan, y: nan },
+      o10: RVec2 { x: nan, y: nan },
+      o01: RVec2 { x: nan, y: nan },
+      o11: RVec2 { x: nan, y: nan },
+    };
+  }
+  let n = keys.len();
+  if n == 0 {
+    return get_warp_key(&keys, 0);
+  }
+  let first = get_warp_key(&keys, 0);
+  if p <= first.param {
+    return first;
+  }
+  let last = get_warp_key(&keys, n - 1);
+  if p >= last.param {
+    return last;
+  }
+  let mut i = 0;
+  while i + 1 < n {
+    let k0 = get_warp_key(&keys, i);
+    let k1 = get_warp_key(&keys, i + 1);
+    if p >= k0.param && p <= k1.param {
+      let t = seg_t(p, k0.param, k1.param);
+      return RWarpKey {
+        param: p,
+        o00: RVec2 { x: lerp(k0.o00.x, k1.o00.x, t), y: lerp(k0.o00.y, k1.o00.y, t) },
+        o10: RVec2 { x: lerp(k0.o10.x, k1.o10.x, t), y: lerp(k0.o10.y, k1.o10.y, t) },
+        o01: RVec2 { x: lerp(k0.o01.x, k1.o01.x, t), y: lerp(k0.o01.y, k1.o01.y, t) },
+        o11: RVec2 { x: lerp(k0.o11.x, k1.o11.x, t), y: lerp(k0.o11.y, k1.o11.y, t) },
+      };
+    }
+    i = i + 1;
+  }
+  return last;
+}
+
+fn get_param_val(s: &RSpec, vals: &List<Float>, param_id: String) -> Float
+  intent "現在のパラメータ値一覧から指定パラメータの値を取得する"
+  requires none
+  ensures none
+  effects none
+{
+  let pi = find_param(&s, param_id);
+  if pi >= 0 {
+    match vals.get(pi) {
+      Some(v) => {
+        return v;
+      }
+      None => {}
+    }
+  }
+  return 0.0;
+}
+
+fn apply_deformer_chain(s: &RSpec, def_id: String, vals: &List<Float>, pt: RVec2) -> RVec2
+  intent "パーツのデフォーマから親へ順に変形を適用した頂点座標を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut cur = pt;
+  let mut cur_id = def_id;
+  let mut guard = 0;
+  let max_g = s.deformers.len() + 1;
+  while cur_id != "" && guard < max_g {
+    let di = find_deformer(&s, cur_id.clone());
+    if di < 0 {
+      cur_id = "";
+    } else {
+      match s.deformers.get(di) {
+        Some(d) => {
+          let pval = get_param_val(&s, &vals, d.param_id.clone());
+          if d.kind == "transform" {
+            let tk = eval_transform_key(&d.transform_keys, pval);
+            let sx_x = cur.x * tk.sx;
+            let sy_y = cur.y * tk.sy;
+            let c = cos_deg(tk.rot_deg);
+            let sn = sin_deg(tk.rot_deg);
+            let rx = sx_x * c - sy_y * sn + tk.tx;
+            let ry = sx_x * sn + sy_y * c + tk.ty;
+            cur = RVec2 { x: rx, y: ry };
+          } else {
+            if d.kind == "warp" && d.has_warp {
+              let wk = eval_warp_key(&d.warp_grid.keys, pval);
+              let u = clamp01(seg_t(cur.x, d.warp_grid.x_min, d.warp_grid.x_max));
+              let v = clamp01(seg_t(cur.y, d.warp_grid.y_min, d.warp_grid.y_max));
+              let w00 = (1.0 - u) * (1.0 - v);
+              let w10 = u * (1.0 - v);
+              let w01 = (1.0 - u) * v;
+              let w11 = u * v;
+              let dx = w00 * wk.o00.x + w10 * wk.o10.x + w01 * wk.o01.x + w11 * wk.o11.x;
+              let dy = w00 * wk.o00.y + w10 * wk.o10.y + w01 * wk.o01.y + w11 * wk.o11.y;
+              cur = RVec2 { x: cur.x + dx, y: cur.y + dy };
+            }
+          }
+          cur_id = d.parent_id.clone();
+        }
+        None => {
+          cur_id = "";
+        }
+      }
+    }
+    guard = guard + 1;
+  }
+  return cur;
+}
+
+fn effective_draw_order(s: &RSpec, part_idx: Int, vals: &List<Float>) -> Float
+  intent "指定パーツの実効描画順（基準 draw_order + 祖先デフォーマの dz 合計）を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut order = 0.0;
+  let mut cur_id = "";
+  match s.parts.get(part_idx) {
+    Some(pt) => {
+      order = pt.draw_order;
+      cur_id = pt.deformer_id.clone();
+    }
+    None => {
+      return 0.0;
+    }
+  }
+  let mut guard = 0;
+  let max_g = s.deformers.len() + 1;
+  while cur_id != "" && guard < max_g {
+    let di = find_deformer(&s, cur_id.clone());
+    if di < 0 {
+      cur_id = "";
+    } else {
+      match s.deformers.get(di) {
+        Some(d) => {
+          if d.kind == "transform" {
+            let pval = get_param_val(&s, &vals, d.param_id.clone());
+            let tk = eval_transform_key(&d.transform_keys, pval);
+            order = order + tk.dz;
+          }
+          cur_id = d.parent_id.clone();
+        }
+        None => {
+          cur_id = "";
+        }
+      }
+    }
+    guard = guard + 1;
+  }
+  return order;
+}
+
+// --- タイブレーク規則（ADR 0002 決定 4） ---
+
+fn cmd_lt(a: &DrawCmd, b: &DrawCmd) -> Bool
+  intent "描画コマンドの全順序タイブレーク比較: (1) effective_draw_order 昇順 -> (2) 基準 draw_order 昇順 -> (3) part_id の UTF-8 バイト辞書順昇順"
+  requires none
+  ensures none
+  effects none
+{
+  if a.draw_order < b.draw_order {
+    return true;
+  }
+  if a.draw_order > b.draw_order {
+    return false;
+  }
+  if a.base_draw_order < b.base_draw_order {
+    return true;
+  }
+  if a.base_draw_order > b.base_draw_order {
+    return false;
+  }
+  return str_lt(&a.part_id, &b.part_id);
+}
+
+fn int_in_list(xs: &List<Int>, v: Int) -> Bool
+  intent "整数一覧に値が含まれるか判定する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < xs.len() {
+    match xs.get(i) {
+      Some(x) => {
+        if x == v {
+          return true;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn sort_command_indices(cmds: &List<DrawCmd>) -> List<Int>
+  intent "DrawCmd 一覧を全順序タイブレーク規則に従って昇順に整列したインデックス列を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let n = cmds.len();
+  let mut used = empty_ints();
+  let mut order = empty_ints();
+  let mut step = 0;
+  while step < n {
+    let mut best_i = -1;
+    let mut i = 0;
+    while i < n {
+      if !int_in_list(&used, i) {
+        if best_i < 0 {
+          best_i = i;
+        } else {
+          match cmds.get(i) {
+            Some(ci) => {
+              match cmds.get(best_i) {
+                Some(cb) => {
+                  if cmd_lt(&ci, &cb) {
+                    best_i = i;
+                  }
+                }
+                None => {}
+              }
+            }
+            None => {}
+          }
+        }
+      }
+      i = i + 1;
+    }
+    if best_i >= 0 {
+      used.push(best_i);
+      order.push(best_i);
+    }
+    step = step + 1;
+  }
+  return order;
+}
+
+// --- エラー / 正常 JSON 構築 ---
+
+fn error_output(kind: String, msg: String, code: Int) -> RefOutput
+  intent "参照実装のエラー JSON を生成する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut b = List.new();
+  let mut root_f = empty_fields();
+  root_f.push(JsonField.new("error", b_str(&mut b, msg)));
+  root_f.push(JsonField.new("format", b_str(&mut b, "karakuri-frame-error")));
+  root_f.push(JsonField.new("kind", b_str(&mut b, kind)));
+  root_f.push(JsonField.new("version", b_int(&mut b, 1)));
+  let root = b_obj(&mut b, root_f);
+  let val = JsonValue.new(b, root);
+  let text = match json.stringify(&val) {
+    Ok(bytes) => bytes.to_string_utf8().unwrap_or(""),
+    Err(_) => "{\"error\":\"JSON出力に失敗\",\"format\":\"karakuri-frame-error\",\"kind\":\"internal\",\"version\":1}",
+  };
+  return RefOutput { json: text, code: code };
+}
+
+fn build_rvec2(b: &mut List<JsonNode>, v: &RVec2) -> Int
+  intent "RVec2 を 2要素配列 JSON へ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut items = empty_ints();
+  items.push(b_float(&mut b, v.x));
+  items.push(b_float(&mut b, v.y));
+  return b_arr(&mut b, items);
+}
+
+fn build_frame_draw_list_json(digest: String, step_count: Int, cmds: &List<DrawCmd>, sorted_idx: &List<Int>) -> RefOutput
+  intent "整列済み DrawCmd 列から決定的な FrameDrawList JSON を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut b = List.new();
+  let mut cmd_nodes = empty_ints();
+  let mut si = 0;
+  while si < sorted_idx.len() {
+    match sorted_idx.get(si) {
+      Some(idx) => {
+        match cmds.get(idx) {
+          Some(c) => {
+            let mut vs = empty_ints();
+            let mut j = 0;
+            while j < c.vertices.len() {
+              match c.vertices.get(j) {
+                Some(v) => { vs.push(build_rvec2(&mut b, &v)); }
+                None => {}
+              }
+              j = j + 1;
+            }
+            let mut uvs = empty_ints();
+            j = 0;
+            while j < c.uvs.len() {
+              match c.uvs.get(j) {
+                Some(uv) => { uvs.push(build_rvec2(&mut b, &uv)); }
+                None => {}
+              }
+              j = j + 1;
+            }
+            let mut ts = empty_ints();
+            j = 0;
+            while j < c.triangles.len() {
+              match c.triangles.get(j) {
+                Some(t) => {
+                  let mut tri_items = empty_ints();
+                  tri_items.push(b_int(&mut b, t.a));
+                  tri_items.push(b_int(&mut b, t.b));
+                  tri_items.push(b_int(&mut b, t.c));
+                  ts.push(b_arr(&mut b, tri_items));
+                }
+                None => {}
+              }
+              j = j + 1;
+            }
+            let ai_i = b_str(&mut b, c.asset_id.clone());
+            let ash_i = b_str(&mut b, c.asset_sha256.clone());
+            let do_i = b_float(&mut b, c.draw_order);
+            let op_i = b_float(&mut b, c.opacity);
+            let pid_i = b_str(&mut b, c.part_id.clone());
+            let ts_i = b_arr(&mut b, ts);
+            let uvs_i = b_arr(&mut b, uvs);
+            let vs_i = b_arr(&mut b, vs);
+            // キー辞書順: asset_id < asset_sha256 < draw_order < opacity < part_id < triangles < uvs < vertices
+            let mut flds = empty_fields();
+            flds.push(JsonField.new("asset_id", ai_i));
+            flds.push(JsonField.new("asset_sha256", ash_i));
+            flds.push(JsonField.new("draw_order", do_i));
+            flds.push(JsonField.new("opacity", op_i));
+            flds.push(JsonField.new("part_id", pid_i));
+            flds.push(JsonField.new("triangles", ts_i));
+            flds.push(JsonField.new("uvs", uvs_i));
+            flds.push(JsonField.new("vertices", vs_i));
+            cmd_nodes.push(b_obj(&mut b, flds));
+          }
+          None => {}
+        }
+      }
+      None => {}
+    }
+    si = si + 1;
+  }
+
+  let cmds_i = b_arr(&mut b, cmd_nodes);
+  let fmt_i = b_str(&mut b, "karakuri-frame-draw-list");
+  let dig_i = b_str(&mut b, digest);
+  let sc_i = b_int(&mut b, step_count);
+  let ver_i = b_int(&mut b, 1);
+  // キー辞書順: commands < format < spec_digest < step_count < version
+  let mut root_f = empty_fields();
+  root_f.push(JsonField.new("commands", cmds_i));
+  root_f.push(JsonField.new("format", fmt_i));
+  root_f.push(JsonField.new("spec_digest", dig_i));
+  root_f.push(JsonField.new("step_count", sc_i));
+  root_f.push(JsonField.new("version", ver_i));
+  let root = b_obj(&mut b, root_f);
+  let val = JsonValue.new(b, root);
+  match json.stringify(&val) {
+    Ok(bytes) => {
+      return RefOutput { json: bytes.to_string_utf8().unwrap_or(""), code: 0 };
+    }
+    Err(_) => {
+      return error_output("internal", "FrameDrawList のシリアライズに失敗した", 2);
+    }
+  }
+  return error_output("internal", "FrameDrawList のシリアライズに失敗した", 2);
+}
+
+// --- パラメータ適用（原子検証） ---
+
+fn resolve_params(s: &RSpec, has_params_json: Bool, pnodes: &List<JsonNode>, proot: Int) -> Result<List<Float>, String>
+  intent "仕様の既定値にパラメータJSONを原子検証して適用する（未知・非有限・範囲外はすべて拒否）"
+  requires none
+  ensures none
+  effects none
+{
+  if has_params_json {
+    match pnodes.get(proot) {
+      Some(n) => {
+        match n {
+          JsonNode.Object(fields) => {
+            let mut fi = 0;
+            while fi < fields.len() {
+              match fields.get(fi) {
+                Some(f) => {
+                  let pname = f.name();
+                  let pidx = find_param(&s, pname.clone());
+                  if pidx < 0 {
+                    return Err(cat("未知のパラメータ名: ", pname));
+                  }
+                  match as_float(&pnodes, f.index()) {
+                    Some(v) => {
+                      match s.parameters.get(pidx) {
+                        Some(p) => {
+                          if v < p.min || v > p.max {
+                            return Err(cat("パラメータ値が仕様範囲 [min, max] の外: ", pname));
+                          }
+                        }
+                        None => {}
+                      }
+                    }
+                    None => {
+                      return Err(cat("パラメータ値が有限数値でない: ", pname));
+                    }
+                  }
+                }
+                None => {}
+              }
+              fi = fi + 1;
+            }
+          }
+          _ => {
+            return Err("パラメータJSONはオブジェクトである必要がある");
+          }
+        }
+      }
+      None => {
+        return Err("パラメータJSONのルートが不正");
+      }
+    }
+  }
+  let mut vals = List.new();
+  let mut i = 0;
+  while i < s.parameters.len() {
+    match s.parameters.get(i) {
+      Some(p) => {
+        let mut chosen = p.default_val;
+        if has_params_json {
+          let fidx = find_field(&pnodes, proot, p.id.clone());
+          if fidx >= 0 {
+            match as_float(&pnodes, fidx) {
+              Some(v) => {
+                chosen = v;
+              }
+              None => {}
+            }
+          }
+        }
+        vals.push(chosen);
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return Ok(vals);
+}
+
+// --- 評価本体 ---
+
+fn evaluate_frame(nodes: &List<JsonNode>, root: Int, has_params: Bool, pnodes: &List<JsonNode>, proot: Int, step_count: Int) -> RefOutput
+  intent "karakuri-spec v2 JSON を検証し、FrameDrawList JSON を決定的に出力する"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_object(&nodes, root) {
+    return error_output("invalid_spec", "トップレベルが JSON オブジェクトでない", 2);
+  }
+  let mut fmt = "";
+  match as_str(&nodes, find_field(&nodes, root, "format")) {
+    Some(s) => { fmt = s; }
+    None => { return error_output("unsupported_format", "format 欄が欠落または文字列でない", 2); }
+  }
+  if fmt != "karakuri-spec" {
+    return error_output("unsupported_format", cat("非対応の形式: ", fmt), 2);
+  }
+  let mut ver = 0;
+  match as_int(&nodes, find_field(&nodes, root, "version")) {
+    Some(v) => { ver = v; }
+    None => { return error_output("unsupported_version", "version 欄が欠落または整数でない", 2); }
+  }
+  if ver != 2 {
+    return error_output("unsupported_version", "非対応の karakuri-spec 版番号（v2 のみ対応）", 2);
+  }
+  let mut digest = "";
+  match as_str(&nodes, find_field(&nodes, root, "digest")) {
+    Some(s) => { digest = s; }
+    None => { return error_output("digest_mismatch", "digest 欄が欠落または文字列でない", 2); }
+  }
+  if !is_hex64(&digest) {
+    return error_output("digest_mismatch", "digest が64文字小文字16進でない", 2);
+  }
+  let spec_idx = find_field(&nodes, root, "spec");
+  if !is_object(&nodes, spec_idx) {
+    return error_output("invalid_spec", "spec 欄が欠落またはオブジェクトでない", 2);
+  }
+  match compute_envelope_digest(fmt, ver, &nodes, spec_idx) {
+    Ok(calc) => {
+      if calc != digest {
+        return error_output("digest_mismatch", "ダイジェスト不一致", 2);
+      }
+    }
+    Err(e) => {
+      return error_output("digest_mismatch", cat("ダイジェスト計算に失敗: ", e), 2);
+    }
+  }
+
+  match parse_spec(&nodes, spec_idx) {
+    Ok(spec) => {
+      match validate_spec_for_ref(&spec) {
+        Ok(_) => {
+          match resolve_params(&spec, has_params, &pnodes, proot) {
+            Ok(vals) => {
+              let mut cmds = List.new();
+              let mut pi = 0;
+              while pi < spec.parts.len() {
+                match spec.parts.get(pi) {
+                  Some(pt) => {
+                    let eff_order = effective_draw_order(&spec, pi, &vals);
+                    if !is_finite_f(eff_order) {
+                      return error_output("non_finite_output", cat("実効描画順が非有限: ", pt.id.clone()), 1);
+                    }
+                    let mi = find_mesh(&spec, pt.mesh_id.clone());
+                    if mi < 0 {
+                      return error_output("invalid_spec", cat("メッシュが見つからない: ", pt.mesh_id.clone()), 2);
+                    }
+                    match spec.meshes.get(mi) {
+                      Some(m) => {
+                        let mut def_verts = List.new();
+                        let mut vi = 0;
+                        while vi < m.vertices.len() {
+                          match m.vertices.get(vi) {
+                            Some(v) => {
+                              let nv = apply_deformer_chain(&spec, pt.deformer_id.clone(), &vals, RVec2 { x: v.x, y: v.y });
+                              if !is_finite_f(nv.x) || !is_finite_f(nv.y) {
+                                return error_output("non_finite_output", cat("変形後の頂点座標が非有限: ", pt.id.clone()), 1);
+                              }
+                              def_verts.push(nv);
+                            }
+                            None => {}
+                          }
+                          vi = vi + 1;
+                        }
+                        let mut uvs_copy = List.new();
+                        let mut ui = 0;
+                        while ui < m.uvs.len() {
+                          match m.uvs.get(ui) {
+                            Some(uv) => { uvs_copy.push(RVec2 { x: uv.x, y: uv.y }); }
+                            None => {}
+                          }
+                          ui = ui + 1;
+                        }
+                        let mut tris_copy = List.new();
+                        let mut ti = 0;
+                        while ti < m.triangles.len() {
+                          match m.triangles.get(ti) {
+                            Some(t) => { tris_copy.push(RTri { a: t.a, b: t.b, c: t.c }); }
+                            None => {}
+                          }
+                          ti = ti + 1;
+                        }
+                        cmds.push(DrawCmd {
+                          part_id: pt.id.clone(),
+                          asset_id: pt.asset_id.clone(),
+                          asset_sha256: pt.asset_hash.clone(),
+                          base_draw_order: pt.draw_order,
+                          draw_order: eff_order,
+                          opacity: pt.opacity,
+                          vertices: def_verts,
+                          uvs: uvs_copy,
+                          triangles: tris_copy,
+                        });
+                      }
+                      None => {}
+                    }
+                  }
+                  None => {}
+                }
+                pi = pi + 1;
+              }
+              let sorted = sort_command_indices(&cmds);
+              return build_frame_draw_list_json(digest, step_count, &cmds, &sorted);
+            }
+            Err(pe) => {
+              return error_output("param_violation", pe, 1);
+            }
+          }
+        }
+        Err(ve) => {
+          return error_output("invalid_spec", ve, 2);
+        }
+      }
+    }
+    Err(e) => {
+      return error_output("invalid_spec", cat("仕様構造が壊れている: ", e), 2);
+    }
+  }
+  return error_output("internal", "評価を完了できなかった", 2);
+}
+
+// --- タイブレーク3段規則の自己検証 ---
+
+fn run_tiebreak_self_test() -> RefOutput
+  intent "タイブレーク規則の3段階すべて（effective_draw_order -> 基準 draw_order -> part_id の UTF-8 辞書順）を単体検証する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut cmds = List.new();
+  // 意図的にバラバラの順序で投入:
+  // 1) effective=20.0, base=10.0, id="part_b"
+  // 2) effective=20.0, base=10.0, id="part_a"  -> 第3キー (part_id) で "part_a" < "part_b"
+  // 3) effective=20.0, base=5.0,  id="part_z"  -> 第2キー (base_draw_order) で 5.0 < 10.0
+  // 4) effective=10.0, base=99.0, id="part_w"  -> 第1キー (effective) で 10.0 < 20.0
+  cmds.push(DrawCmd { part_id: "part_b", asset_id: "a", asset_sha256: "0", base_draw_order: 10.0, draw_order: 20.0, opacity: 1.0, vertices: List.new(), uvs: List.new(), triangles: List.new() });
+  cmds.push(DrawCmd { part_id: "part_a", asset_id: "a", asset_sha256: "0", base_draw_order: 10.0, draw_order: 20.0, opacity: 1.0, vertices: List.new(), uvs: List.new(), triangles: List.new() });
+  cmds.push(DrawCmd { part_id: "part_z", asset_id: "a", asset_sha256: "0", base_draw_order: 5.0, draw_order: 20.0, opacity: 1.0, vertices: List.new(), uvs: List.new(), triangles: List.new() });
+  cmds.push(DrawCmd { part_id: "part_w", asset_id: "a", asset_sha256: "0", base_draw_order: 99.0, draw_order: 10.0, opacity: 1.0, vertices: List.new(), uvs: List.new(), triangles: List.new() });
+  let sorted = sort_command_indices(&cmds);
+  // 期待順: part_w (idx 3) -> part_z (idx 2) -> part_a (idx 1) -> part_b (idx 0)
+  let mut ok = sorted.len() == 4;
+  if ok {
+    let i0 = match sorted.get(0) { Some(v) => v, None => -1 };
+    let i1 = match sorted.get(1) { Some(v) => v, None => -1 };
+    let i2 = match sorted.get(2) { Some(v) => v, None => -1 };
+    let i3 = match sorted.get(3) { Some(v) => v, None => -1 };
+    if i0 != 3 || i1 != 2 || i2 != 1 || i3 != 0 {
+      ok = false;
+    }
+  }
+  if !ok {
+    return error_output("tiebreak_self_test_failed", "タイブレーク3段規則の整列結果が期待と一致しない", 1);
+  }
+  return build_frame_draw_list_json("0000000000000000000000000000000000000000000000000000000000000000", 0, &cmds, &sorted);
+}
+
+fn parse_nonneg_int(s: String) -> Option<Int>
+  intent "10進非負整数文字列を Int へ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  let bs = s.as_bytes();
+  if bs.byte_len() == 0 {
+    return None;
+  }
+  let mut acc = 0;
+  let mut i = 0;
+  while i < bs.byte_len() {
+    match bs.get(i) {
+      Some(c) => {
+        if c < 48 || c > 57 {
+          return None;
+        }
+        acc = acc * 10 + (c - 48);
+      }
+      None => {
+        return None;
+      }
+    }
+    i = i + 1;
+  }
+  return Some(acc);
+}
+
+pub fn main() -> Int
+  intent "仕様一覧 JSON を評価し、FrameDrawList 相当 JSON を標準出力へ出力する"
+  requires none
+  ensures none
+  effects console, env, fs.read, process
+{
+  let args = env.args();
+  if args.len() == 1 {
+    let a0 = match args.get(0) { Some(s) => s.clone(), None => "" };
+    if a0 == "--self-test-tiebreak" {
+      let out = run_tiebreak_self_test();
+      console.log(&out.json);
+      process.exit(out.code);
+      return out.code;
+    }
+  }
+  if args.len() < 1 {
+    let out = error_output("invalid_args", "使い方: ref_eval <仕様一覧JSON> [--params <パラメータJSON>] [--step-count <非負整数>]", 2);
+    console.log(&out.json);
+    process.exit(out.code);
+    return out.code;
+  }
+  let spec_path = match args.get(0) { Some(s) => s.clone(), None => "" };
+  let mut params_path = "";
+  let mut has_params = false;
+  let mut step_count = 0;
+  let mut ai = 1;
+  while ai < args.len() {
+    let flag = match args.get(ai) { Some(s) => s.clone(), None => "" };
+    if flag == "--params" {
+      if ai + 1 >= args.len() {
+        let out = error_output("invalid_args", "--params の引数が不足", 2);
+        console.log(&out.json);
+        process.exit(out.code);
+        return out.code;
+      }
+      params_path = match args.get(ai + 1) { Some(s) => s.clone(), None => "" };
+      has_params = true;
+      ai = ai + 2;
+    } else {
+      if flag == "--step-count" {
+        if ai + 1 >= args.len() {
+          let out = error_output("invalid_args", "--step-count の引数が不足", 2);
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+        let sc_str = match args.get(ai + 1) { Some(s) => s.clone(), None => "" };
+        match parse_nonneg_int(sc_str) {
+          Some(v) => { step_count = v; }
+          None => {
+            let out = error_output("invalid_args", "--step-count は非負整数である必要がある", 2);
+            console.log(&out.json);
+            process.exit(out.code);
+            return out.code;
+          }
+        }
+        ai = ai + 2;
+      } else {
+        let out = error_output("invalid_args", cat("未知の引数: ", flag), 2);
+        console.log(&out.json);
+        process.exit(out.code);
+        return out.code;
+      }
+    }
+  }
+
+  let mut pnodes = List.new();
+  let mut proot = -1;
+  if has_params {
+    match fs.read(&Path.new(&params_path)) {
+      Ok(ptext) => {
+        match json.parse(&ptext.as_bytes()) {
+          Ok(pval) => {
+            pnodes = pval.nodes();
+            proot = pval.root();
+          }
+          Err(_) => {
+            let out = error_output("invalid_params_json", cat("パラメータJSONとして読めない: ", params_path), 2);
+            console.log(&out.json);
+            process.exit(out.code);
+            return out.code;
+          }
+        }
+      }
+      Err(_) => {
+        let out = error_output("missing_params_file", cat("パラメータファイルを読めない: ", params_path), 2);
+        console.log(&out.json);
+        process.exit(out.code);
+        return out.code;
+      }
+    }
+  }
+
+  match fs.read(&Path.new(&spec_path)) {
+    Ok(text) => {
+      match json.parse(&text.as_bytes()) {
+        Ok(value) => {
+          let nodes = value.nodes();
+          let out = evaluate_frame(&nodes, value.root(), has_params, &pnodes, proot, step_count);
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+        Err(_) => {
+          let out = error_output("invalid_json", cat("JSONとして読めない: ", spec_path), 2);
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+      }
+    }
+    Err(_) => {
+      let out = error_output("missing_file", cat("仕様ファイルを読めない: ", spec_path), 2);
+      console.log(&out.json);
+      process.exit(out.code);
+      return out.code;
+    }
+  }
+  return 0;
+}

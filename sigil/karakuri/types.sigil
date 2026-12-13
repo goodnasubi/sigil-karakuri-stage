@@ -46,6 +46,7 @@ pub struct Tri {
 pub struct MeshSpec {
   id: String,
   vertices: List<Vec2>,
+  uvs: List<Vec2>,
   triangles: List<Tri>,
 }
 
@@ -92,6 +93,7 @@ pub struct PartSpec {
   mesh_id: String,
   deformer_id: String,
   draw_order: Float,
+  opacity: Float,
 }
 
 pub struct PhysicsSpec {
@@ -127,8 +129,33 @@ pub struct ValidationConfig {
   physics_steps: Int,
 }
 
+pub struct ToleranceSpec {
+  abs: Float,
+  rel: Float,
+}
+
+pub struct ConformanceTolerances {
+  vertex_position: ToleranceSpec,
+  parameter_value: ToleranceSpec,
+  physics_output: ToleranceSpec,
+  draw_order: ToleranceSpec,
+}
+
+pub struct ReferenceImplSpec {
+  name: String,
+  version: String,
+  digest: String,
+}
+
+pub struct ConformanceSpec {
+  reference_impl: ReferenceImplSpec,
+  tolerances: ConformanceTolerances,
+}
+
 pub struct MotionSpec {
   name: String,
+  step_dt: Float,
+  conformance: ConformanceSpec,
   assets: List<AssetSpec>,
   parameters: List<ParamSpec>,
   input_mappings: List<InputMappingSpec>,
@@ -196,13 +223,13 @@ pub fn new_tri(a: Int, b: Int, c: Int) -> Tri
   return Tri { a: a, b: b, c: c };
 }
 
-pub fn new_mesh(id: String, vertices: List<Vec2>, triangles: List<Tri>) -> MeshSpec
+pub fn new_mesh(id: String, vertices: List<Vec2>, uvs: List<Vec2>, triangles: List<Tri>) -> MeshSpec
   intent "MeshSpec を構築する"
   requires none
   ensures none
   effects none
 {
-  return MeshSpec { id: id, vertices: vertices, triangles: triangles };
+  return MeshSpec { id: id, vertices: vertices, uvs: uvs, triangles: triangles };
 }
 
 pub fn new_transform_key(param: Float, tx: Float, ty: Float, rot_deg: Float, sx: Float, sy: Float, dz: Float) -> TransformKey
@@ -250,13 +277,13 @@ pub fn new_warp_deformer(id: String, parent_id: String, param_id: String, warp_g
   return DeformerSpec { id: id, kind: "warp", parent_id: parent_id, param_id: param_id, transform_keys: List.new(), has_warp: true, warp_grid: warp_grid };
 }
 
-pub fn new_part(id: String, asset_id: String, asset_hash: String, mesh_id: String, deformer_id: String, draw_order: Float) -> PartSpec
+pub fn new_part(id: String, asset_id: String, asset_hash: String, mesh_id: String, deformer_id: String, draw_order: Float, opacity: Float) -> PartSpec
   intent "PartSpec を構築する"
   requires none
   ensures none
   effects none
 {
-  return PartSpec { id: id, asset_id: asset_id, asset_hash: asset_hash, mesh_id: mesh_id, deformer_id: deformer_id, draw_order: draw_order };
+  return PartSpec { id: id, asset_id: asset_id, asset_hash: asset_hash, mesh_id: mesh_id, deformer_id: deformer_id, draw_order: draw_order, opacity: opacity };
 }
 
 pub fn new_physics(id: String, model: String, integrator: String, dt: Float, mass: Float, stiffness: Float, damping: Float, input_param_id: String, input_gain: Float, target_param_id: String, max_displacement: Float, max_velocity: Float, max_acceleration: Float) -> PhysicsSpec
@@ -295,13 +322,49 @@ pub fn new_validation_config(grid_steps: Int, random_samples: Int, random_seed: 
   return ValidationConfig { grid_steps: grid_steps, random_samples: random_samples, random_seed: random_seed, physics_steps: physics_steps };
 }
 
-pub fn new_motion_spec(name: String, assets: List<AssetSpec>, parameters: List<ParamSpec>, input_mappings: List<InputMappingSpec>, meshes: List<MeshSpec>, deformers: List<DeformerSpec>, parts: List<PartSpec>, physics: List<PhysicsSpec>, invariants: InvariantsSpec, validation: ValidationConfig) -> MotionSpec
+pub fn new_tolerance(abs: Float, rel: Float) -> ToleranceSpec
+  intent "ToleranceSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return ToleranceSpec { abs: abs, rel: rel };
+}
+
+pub fn new_conformance_tolerances(vertex_position: ToleranceSpec, parameter_value: ToleranceSpec, physics_output: ToleranceSpec, draw_order: ToleranceSpec) -> ConformanceTolerances
+  intent "ConformanceTolerances を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return ConformanceTolerances { vertex_position: vertex_position, parameter_value: parameter_value, physics_output: physics_output, draw_order: draw_order };
+}
+
+pub fn new_reference_impl(name: String, version: String, digest: String) -> ReferenceImplSpec
+  intent "ReferenceImplSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return ReferenceImplSpec { name: name, version: version, digest: digest };
+}
+
+pub fn new_conformance(reference_impl: ReferenceImplSpec, tolerances: ConformanceTolerances) -> ConformanceSpec
+  intent "ConformanceSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return ConformanceSpec { reference_impl: reference_impl, tolerances: tolerances };
+}
+
+pub fn new_motion_spec(name: String, step_dt: Float, conformance: ConformanceSpec, assets: List<AssetSpec>, parameters: List<ParamSpec>, input_mappings: List<InputMappingSpec>, meshes: List<MeshSpec>, deformers: List<DeformerSpec>, parts: List<PartSpec>, physics: List<PhysicsSpec>, invariants: InvariantsSpec, validation: ValidationConfig) -> MotionSpec
   intent "MotionSpec を構築する"
   requires none
   ensures none
   effects none
 {
-  return MotionSpec { name: name, assets: assets, parameters: parameters, input_mappings: input_mappings, meshes: meshes, deformers: deformers, parts: parts, physics: physics, invariants: invariants, validation: validation };
+  return MotionSpec { name: name, step_dt: step_dt, conformance: conformance, assets: assets, parameters: parameters, input_mappings: input_mappings, meshes: meshes, deformers: deformers, parts: parts, physics: physics, invariants: invariants, validation: validation };
 }
 
 // --- 文字列・バイト・16進補助 ---
@@ -931,6 +994,20 @@ fn build_vec2(b: &mut List<JsonNode>, v: &Vec2) -> Int
   return b_arr(&mut b, items);
 }
 
+fn build_tolerance(b: &mut List<JsonNode>, t: &ToleranceSpec) -> Int
+  intent "ToleranceSpecをJSONオブジェクトへ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  let abs_i = b_float(&mut b, t.abs);
+  let rel_i = b_float(&mut b, t.rel);
+  let mut flds = empty_fields();
+  flds.push(JsonField.new("abs", abs_i));
+  flds.push(JsonField.new("rel", rel_i));
+  return b_obj(&mut b, flds);
+}
+
 pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
   intent "MotionSpecをJsonNodeツリーへ変換する"
   requires none
@@ -955,6 +1032,32 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
     i = i + 1;
   }
   let assets_i = b_arr(&mut b, assets_arr);
+
+  // conformance
+  let ref_d_i = b_str(&mut b, s.conformance.reference_impl.digest.clone());
+  let ref_n_i = b_str(&mut b, s.conformance.reference_impl.name.clone());
+  let ref_v_i = b_str(&mut b, s.conformance.reference_impl.version.clone());
+  let mut ref_fs = empty_fields();
+  ref_fs.push(JsonField.new("digest", ref_d_i));
+  ref_fs.push(JsonField.new("name", ref_n_i));
+  ref_fs.push(JsonField.new("version", ref_v_i));
+  let ref_i = b_obj(&mut b, ref_fs);
+
+  let tol_do_i = build_tolerance(&mut b, &s.conformance.tolerances.draw_order);
+  let tol_pv_i = build_tolerance(&mut b, &s.conformance.tolerances.parameter_value);
+  let tol_po_i = build_tolerance(&mut b, &s.conformance.tolerances.physics_output);
+  let tol_vp_i = build_tolerance(&mut b, &s.conformance.tolerances.vertex_position);
+  let mut tol_fs = empty_fields();
+  tol_fs.push(JsonField.new("draw_order", tol_do_i));
+  tol_fs.push(JsonField.new("parameter_value", tol_pv_i));
+  tol_fs.push(JsonField.new("physics_output", tol_po_i));
+  tol_fs.push(JsonField.new("vertex_position", tol_vp_i));
+  let tol_i = b_obj(&mut b, tol_fs);
+
+  let mut conf_fs = empty_fields();
+  conf_fs.push(JsonField.new("reference_impl", ref_i));
+  conf_fs.push(JsonField.new("tolerances", tol_i));
+  let conf_i = b_obj(&mut b, conf_fs);
 
   // parameters
   let mut params_arr = empty_ints();
@@ -1043,6 +1146,17 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
           }
           j = j + 1;
         }
+        let mut uvs = empty_ints();
+        j = 0;
+        while j < m.uvs.len() {
+          match m.uvs.get(j) {
+            Some(uv) => {
+              uvs.push(build_vec2(&mut b, &uv));
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
         let mut ts = empty_ints();
         j = 0;
         while j < m.triangles.len() {
@@ -1060,10 +1174,12 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
         }
         let id_i = b_str(&mut b, m.id.clone());
         let ts_i = b_arr(&mut b, ts);
+        let uvs_i = b_arr(&mut b, uvs);
         let vs_i = b_arr(&mut b, vs);
         let mut flds = empty_fields();
         flds.push(JsonField.new("id", id_i));
         flds.push(JsonField.new("triangles", ts_i));
+        flds.push(JsonField.new("uvs", uvs_i));
         flds.push(JsonField.new("vertices", vs_i));
         meshes_arr.push(b_obj(&mut b, flds));
       }
@@ -1173,6 +1289,7 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
         let do_i = b_float(&mut b, pt.draw_order);
         let id_i = b_str(&mut b, pt.id.clone());
         let mi_i = b_str(&mut b, pt.mesh_id.clone());
+        let op_i = b_float(&mut b, pt.opacity);
         let mut flds = empty_fields();
         flds.push(JsonField.new("asset_hash", ah_i));
         flds.push(JsonField.new("asset_id", ai_i));
@@ -1180,6 +1297,7 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
         flds.push(JsonField.new("draw_order", do_i));
         flds.push(JsonField.new("id", id_i));
         flds.push(JsonField.new("mesh_id", mi_i));
+        flds.push(JsonField.new("opacity", op_i));
         parts_arr.push(b_obj(&mut b, flds));
       }
       None => {}
@@ -1266,8 +1384,10 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
   let val_i = b_obj(&mut b, val_fs);
 
   let name_i = b_str(&mut b, s.name.clone());
+  let step_dt_i = b_float(&mut b, s.step_dt);
   let mut spec_fs = empty_fields();
   spec_fs.push(JsonField.new("assets", assets_i));
+  spec_fs.push(JsonField.new("conformance", conf_i));
   spec_fs.push(JsonField.new("deformers", defs_i));
   spec_fs.push(JsonField.new("input_mappings", maps_i));
   spec_fs.push(JsonField.new("invariants", inv_i));
@@ -1276,25 +1396,26 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
   spec_fs.push(JsonField.new("parameters", params_i));
   spec_fs.push(JsonField.new("parts", parts_i));
   spec_fs.push(JsonField.new("physics", phys_i));
+  spec_fs.push(JsonField.new("step_dt", step_dt_i));
   spec_fs.push(JsonField.new("validation", val_i));
   return b_obj(&mut b, spec_fs);
 }
 
 pub fn export_spec_json(s: &MotionSpec) -> Result<String, String>
-  intent "MotionSpecをダイジェスト付きの決定的仕様一覧JSON文字列へ書き出す"
+  intent "MotionSpecをダイジェスト付きの決定的仕様一覧JSON文字列（karakuri-spec v2）へ書き出す"
   requires none
   ensures none
   effects none
 {
   let mut tmp = List.new();
   let spec_node = build_spec_node(&mut tmp, &s);
-  match compute_envelope_digest("karakuri-spec", 1, &tmp, spec_node) {
+  match compute_envelope_digest("karakuri-spec", 2, &tmp, spec_node) {
     Ok(digest) => {
       let mut out_nodes = List.new();
       let d_i = b_str(&mut out_nodes, digest);
       let f_i = b_str(&mut out_nodes, "karakuri-spec");
       let s_i = copy_canonical(&mut out_nodes, &tmp, spec_node);
-      let v_i = b_int(&mut out_nodes, 1);
+      let v_i = b_int(&mut out_nodes, 2);
       let mut root_fs = empty_fields();
       root_fs.push(JsonField.new("digest", d_i));
       root_fs.push(JsonField.new("format", f_i));
