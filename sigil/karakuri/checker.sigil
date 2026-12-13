@@ -18,12 +18,15 @@ use karakuri.types.b_obj;
 use karakuri.types.b_str;
 use karakuri.types.cat;
 use karakuri.types.cat3;
+use karakuri.types.clamp01;
 use karakuri.types.compute_envelope_digest;
 use karakuri.types.cos_deg;
 use karakuri.types.empty_fields;
 use karakuri.types.empty_ints;
 use karakuri.types.is_finite_f;
 use karakuri.types.is_hex64;
+use karakuri.types.lerp;
+use karakuri.types.seg_t;
 use karakuri.types.sin_deg;
 use karakuri.types.sqrt_f;
 
@@ -71,6 +74,7 @@ struct PTri {
 struct PMesh {
   id: String,
   vertices: List<PVec2>,
+  uvs: List<PVec2>,
   triangles: List<PTri>,
 }
 
@@ -117,6 +121,7 @@ struct PPart {
   mesh_id: String,
   deformer_id: String,
   draw_order: Float,
+  opacity: Float,
 }
 
 struct PPhysics {
@@ -140,6 +145,21 @@ struct POrderInv {
   back_part_id: String,
 }
 
+struct PTolerancePair {
+  abs: Float,
+  rel: Float,
+}
+
+struct PConformance {
+  ref_name: String,
+  ref_version: String,
+  ref_digest: String,
+  tol_vertex_position: PTolerancePair,
+  tol_parameter_value: PTolerancePair,
+  tol_physics_output: PTolerancePair,
+  tol_draw_order: PTolerancePair,
+}
+
 struct PSpec {
   name: String,
   assets: List<PAsset>,
@@ -148,6 +168,7 @@ struct PSpec {
   meshes: List<PMesh>,
   deformers: List<PDeformer>,
   parts: List<PPart>,
+  step_dt: Float,
   physics: List<PPhysics>,
   max_stretch_ratio: Float,
   order_invariants: List<POrderInv>,
@@ -155,6 +176,7 @@ struct PSpec {
   random_samples: Int,
   random_seed: Int,
   physics_steps: Int,
+  conformance: PConformance,
 }
 
 struct CheckItem {
@@ -653,6 +675,25 @@ fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
                 return Err("meshes.vertices が配列でない");
               }
             }
+            let mut uvs = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "uvs")) {
+              Some(uarr) => {
+                let mut j = 0;
+                while j < uarr.len() {
+                  match uarr.get(j) {
+                    Some(uitem) => {
+                      let uv = parse_vec2(&nodes, uitem)?;
+                      uvs.push(uv);
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("meshes.uvs が配列でない");
+              }
+            }
             let mut tris = List.new();
             match as_array(&nodes, find_field(&nodes, item, "triangles")) {
               Some(tarr) => {
@@ -729,7 +770,7 @@ fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
                 return Err("meshes.triangles が配列でない");
               }
             }
-            meshes.push(PMesh { id: id, vertices: verts, triangles: tris });
+            meshes.push(PMesh { id: id, vertices: verts, uvs: uvs, triangles: tris });
           }
           None => {}
         }
@@ -894,7 +935,8 @@ fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
             let mid = req_str(&nodes, item, "mesh_id")?;
             let did = req_str(&nodes, item, "deformer_id")?;
             let dord = req_float(&nodes, item, "draw_order")?;
-            parts.push(PPart { id: id, asset_id: aid, asset_hash: ah, mesh_id: mid, deformer_id: did, draw_order: dord });
+            let opac = req_float(&nodes, item, "opacity")?;
+            parts.push(PPart { id: id, asset_id: aid, asset_hash: ah, mesh_id: mid, deformer_id: did, draw_order: dord, opacity: opac });
           }
           None => {}
         }
@@ -905,6 +947,9 @@ fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
       return Err("parts が配列でない");
     }
   }
+
+  // step_dt
+  let step_dt = req_float(&nodes, spec_idx, "step_dt")?;
 
   // physics
   let mut physics = List.new();
@@ -982,6 +1027,57 @@ fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
   let rseed = req_int(&nodes, val_idx, "random_seed")?;
   let psteps = req_int(&nodes, val_idx, "physics_steps")?;
 
+  // conformance
+  let conf_idx = find_field(&nodes, spec_idx, "conformance");
+  if !is_object(&nodes, conf_idx) {
+    return Err("conformance がオブジェクトでない");
+  }
+  let ref_idx = find_field(&nodes, conf_idx, "reference_impl");
+  if !is_object(&nodes, ref_idx) {
+    return Err("conformance.reference_impl がオブジェクトでない");
+  }
+  let ref_name = req_str(&nodes, ref_idx, "name")?;
+  let ref_ver = req_str(&nodes, ref_idx, "version")?;
+  let ref_dig = req_str(&nodes, ref_idx, "digest")?;
+
+  let tols_idx = find_field(&nodes, conf_idx, "tolerances");
+  if !is_object(&nodes, tols_idx) {
+    return Err("conformance.tolerances がオブジェクトでない");
+  }
+  let vp_idx = find_field(&nodes, tols_idx, "vertex_position");
+  if !is_object(&nodes, vp_idx) {
+    return Err("conformance.tolerances.vertex_position がオブジェクトでない");
+  }
+  let vp_tol = PTolerancePair { abs: req_float(&nodes, vp_idx, "abs")?, rel: req_float(&nodes, vp_idx, "rel")? };
+
+  let pv_idx = find_field(&nodes, tols_idx, "parameter_value");
+  if !is_object(&nodes, pv_idx) {
+    return Err("conformance.tolerances.parameter_value がオブジェクトでない");
+  }
+  let pv_tol = PTolerancePair { abs: req_float(&nodes, pv_idx, "abs")?, rel: req_float(&nodes, pv_idx, "rel")? };
+
+  let po_idx = find_field(&nodes, tols_idx, "physics_output");
+  if !is_object(&nodes, po_idx) {
+    return Err("conformance.tolerances.physics_output がオブジェクトでない");
+  }
+  let po_tol = PTolerancePair { abs: req_float(&nodes, po_idx, "abs")?, rel: req_float(&nodes, po_idx, "rel")? };
+
+  let do_idx = find_field(&nodes, tols_idx, "draw_order");
+  if !is_object(&nodes, do_idx) {
+    return Err("conformance.tolerances.draw_order がオブジェクトでない");
+  }
+  let do_tol = PTolerancePair { abs: req_float(&nodes, do_idx, "abs")?, rel: req_float(&nodes, do_idx, "rel")? };
+
+  let conf = PConformance {
+    ref_name: ref_name,
+    ref_version: ref_ver,
+    ref_digest: ref_dig,
+    tol_vertex_position: vp_tol,
+    tol_parameter_value: pv_tol,
+    tol_physics_output: po_tol,
+    tol_draw_order: do_tol,
+  };
+
   return Ok(PSpec {
     name: name,
     assets: assets,
@@ -990,6 +1086,7 @@ fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
     meshes: meshes,
     deformers: deformers,
     parts: parts,
+    step_dt: step_dt,
     physics: physics,
     max_stretch_ratio: max_stretch,
     order_invariants: order_invs,
@@ -997,6 +1094,7 @@ fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
     random_samples: rsamps,
     random_seed: rseed,
     physics_steps: psteps,
+    conformance: conf,
   });
 }
 
@@ -1730,73 +1828,130 @@ fn run_static_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List<Cou
     checks.push(CheckItem { id: "physics_stability", verdict: "counterexample", reason: "物理係数が宣言した刻みdtで不安定" });
   }
 
+  // 7. 適合宣言（conformance: 参照実装識別子・許容誤差）
+  let mut conf_ok = true;
+  if s.conformance.ref_name == "" {
+    conf_ok = false;
+    push_static_ce(&mut ces, "conformance", "conformance.reference_impl.name", "参照実装名が空");
+  }
+  if s.conformance.ref_version == "" {
+    conf_ok = false;
+    push_static_ce(&mut ces, "conformance", "conformance.reference_impl.version", "参照実装の版が空");
+  }
+  if !is_hex64(&s.conformance.ref_digest) {
+    conf_ok = false;
+    push_static_ce(&mut ces, "conformance", "conformance.reference_impl.digest", "参照実装のdigestが64文字小文字16進でない");
+  }
+  if !is_finite_f(s.conformance.tol_vertex_position.abs) || s.conformance.tol_vertex_position.abs < 0.0 || !is_finite_f(s.conformance.tol_vertex_position.rel) || s.conformance.tol_vertex_position.rel < 0.0 {
+    conf_ok = false;
+    push_static_ce(&mut ces, "conformance", "conformance.tolerances.vertex_position", "vertex_position の許容誤差は有限かつ 0.0 以上が必要");
+  }
+  if !is_finite_f(s.conformance.tol_parameter_value.abs) || s.conformance.tol_parameter_value.abs < 0.0 || !is_finite_f(s.conformance.tol_parameter_value.rel) || s.conformance.tol_parameter_value.rel < 0.0 {
+    conf_ok = false;
+    push_static_ce(&mut ces, "conformance", "conformance.tolerances.parameter_value", "parameter_value の許容誤差は有限かつ 0.0 以上が必要");
+  }
+  if !is_finite_f(s.conformance.tol_physics_output.abs) || s.conformance.tol_physics_output.abs < 0.0 || !is_finite_f(s.conformance.tol_physics_output.rel) || s.conformance.tol_physics_output.rel < 0.0 {
+    conf_ok = false;
+    push_static_ce(&mut ces, "conformance", "conformance.tolerances.physics_output", "physics_output の許容誤差は有限かつ 0.0 以上が必要");
+  }
+  if !is_finite_f(s.conformance.tol_draw_order.abs) || s.conformance.tol_draw_order.abs < 0.0 || !is_finite_f(s.conformance.tol_draw_order.rel) || s.conformance.tol_draw_order.rel < 0.0 {
+    conf_ok = false;
+    push_static_ce(&mut ces, "conformance", "conformance.tolerances.draw_order", "draw_order の許容誤差は有限かつ 0.0 以上が必要");
+  }
+  if conf_ok {
+    checks.push(CheckItem { id: "conformance", verdict: "verified", reason: "適合宣言（参照実装識別子・許容誤差）が仕様を満たしている" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "conformance", verdict: "counterexample", reason: "適合宣言（conformance）に不正がある" });
+  }
+
+  // 8. 共通固定刻み step_dt と全 physics[i].dt の一致
+  let mut dt_ok = true;
+  if !is_finite_f(s.step_dt) || s.step_dt <= 0.0 {
+    dt_ok = false;
+    push_static_ce(&mut ces, "step_dt", "spec.step_dt", "spec.step_dt は有限かつ 0.0 より大きい必要がある");
+  }
+  i = 0;
+  while i < s.physics.len() {
+    match s.physics.get(i) {
+      Some(ph) => {
+        if ph.dt != s.step_dt {
+          dt_ok = false;
+          push_static_ce(&mut ces, "step_dt", ph.id.clone(), "physics[].dt が spec.step_dt と一致しない");
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if dt_ok {
+    checks.push(CheckItem { id: "step_dt", verdict: "verified", reason: "spec.step_dt が正の有限値で全 physics[].dt と一致している" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "step_dt", verdict: "counterexample", reason: "spec.step_dt が非正または physics[].dt と不一致" });
+  }
+
+  // 9. メッシュ UV（頂点と同数・有限値）
+  let mut uv_ok = true;
+  i = 0;
+  while i < s.meshes.len() {
+    match s.meshes.get(i) {
+      Some(m) => {
+        if m.uvs.len() != m.vertices.len() {
+          uv_ok = false;
+          push_static_ce(&mut ces, "mesh_uv", m.id.clone(), "メッシュの uvs 数が vertices 数と一致しない");
+        }
+        let mut ui = 0;
+        while ui < m.uvs.len() {
+          match m.uvs.get(ui) {
+            Some(uv) => {
+              if !is_finite_f(uv.x) || !is_finite_f(uv.y) {
+                uv_ok = false;
+                push_static_ce(&mut ces, "mesh_uv", m.id.clone(), "メッシュの UV 座標に非有限値がある");
+              }
+            }
+            None => {}
+          }
+          ui = ui + 1;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if uv_ok {
+    checks.push(CheckItem { id: "mesh_uvs", verdict: "verified", reason: "全メッシュの UV が頂点数と一致し有限値である" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "mesh_uvs", verdict: "counterexample", reason: "メッシュの UV 定義に不正がある" });
+  }
+
+  // 10. パーツ不透明度（有限かつ 0.0 〜 1.0）
+  let mut opac_ok = true;
+  i = 0;
+  while i < s.parts.len() {
+    match s.parts.get(i) {
+      Some(pt) => {
+        if !is_finite_f(pt.opacity) || pt.opacity < 0.0 || pt.opacity > 1.0 {
+          opac_ok = false;
+          push_static_ce(&mut ces, "part_opacity", pt.id.clone(), "パーツの opacity は有限かつ 0.0〜1.0 の範囲である必要がある");
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if opac_ok {
+    checks.push(CheckItem { id: "part_opacity", verdict: "verified", reason: "全パーツの opacity が 0.0〜1.0 の範囲内である" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "part_opacity", verdict: "counterexample", reason: "パーツの opacity に範囲外または非有限値がある" });
+  }
+
   return all_ok;
 }
 
 // --- 評価関数（補間・デフォーマ・物理） ---
-
-fn lerp(a: Float, b: Float, t: Float) -> Float
-  intent "オーバーフローしない単調な線形補間を返す（非有限入力には NaN）"
-  requires none
-  ensures none
-  effects none
-{
-  if !is_finite_f(a) || !is_finite_f(b) || !is_finite_f(t) {
-    return (0.0 / 0.0);
-  }
-  if t <= 0.0 {
-    return a;
-  }
-  if t >= 1.0 {
-    return b;
-  }
-  if (a >= 0.0 && b >= 0.0) || (a <= 0.0 && b <= 0.0) {
-    return a + (b - a) * t;
-  }
-  return a * (1.0 - t) + b * t;
-}
-
-fn seg_t(x: Float, x0: Float, x1: Float) -> Float
-  intent "区間 [x0, x1] 内での位置 x の割合 (x - x0) / (x1 - x0) をオーバーフローせずに返す"
-  requires none
-  ensures none
-  effects none
-{
-  if !is_finite_f(x) || !is_finite_f(x0) || !is_finite_f(x1) {
-    return (0.0 / 0.0);
-  }
-  let denom = x1 - x0;
-  let num = x - x0;
-  if is_finite_f(denom) && is_finite_f(num) {
-    if denom == 0.0 {
-      return 0.0;
-    }
-    return num / denom;
-  }
-  let s_denom = 0.5 * x1 - 0.5 * x0;
-  if !is_finite_f(s_denom) || s_denom == 0.0 {
-    return (0.0 / 0.0);
-  }
-  return (0.5 * x - 0.5 * x0) / s_denom;
-}
-
-fn clamp01(x: Float) -> Float
-  intent "値を [0.0, 1.0] に収める（非有限は NaN を維持）"
-  requires none
-  ensures none
-  effects none
-{
-  if !is_finite_f(x) {
-    return (0.0 / 0.0);
-  }
-  if x < 0.0 {
-    return 0.0;
-  }
-  if x > 1.0 {
-    return 1.0;
-  }
-  return x;
-}
 
 fn eval_mapping(m: &PInputMapping, x: Float) -> Float
   intent "入力写像の区分線形補間を評価する（非有限入力は NaN）"
@@ -2967,8 +3122,8 @@ fn evaluate_json(nodes: &List<JsonNode>, root: Int) -> EvalOutput
       return unverified_output("version 欄が欠落または整数でない", "");
     }
   }
-  if ver != 1 {
-    return unverified_output("非対応の karakuri-spec 版番号", "");
+  if ver != 2 {
+    return unverified_output("版不一致: 非対応の karakuri-spec 版番号（対応版: 2）", "");
   }
   let mut digest = "";
   match as_str(&nodes, find_field(&nodes, root, "digest")) {

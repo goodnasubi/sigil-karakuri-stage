@@ -1,5 +1,6 @@
 #!/bin/sh
-# Karakuri 段1 仕様チェッカのテスト。sigil が PATH にある前提（CI では版固定で build する）。
+# Karakuri 段1〜2-1 仕様チェッカ・書き出し器・Sigil 参照実装のテスト。
+# sigil が PATH にある前提（CI では版固定で build する）。
 set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
@@ -10,21 +11,37 @@ sigil check --root sigil sigil/karakuri/types.sigil
 sigil check --root sigil sigil/karakuri/sample_spec.sigil
 sigil check --root sigil sigil/karakuri/export.sigil
 sigil check --root sigil sigil/karakuri/checker.sigil
+sigil check --root sigil sigil/karakuri/reference.sigil
 
-# 2. 書き出し器とチェッカをネイティブビルド
+# 2. 書き出し器・チェッカ・参照実装をネイティブビルド
 sigil build --root sigil --raw-argv sigil/karakuri/export.sigil main -o "$tmp/export"
 sigil build --root sigil --raw-argv sigil/karakuri/checker.sigil main -o "$tmp/checker"
+sigil build --root sigil --raw-argv sigil/karakuri/reference.sigil main -o "$tmp/reference"
 exporter="$tmp/export"
 checker="$tmp/checker"
+reference="$tmp/reference"
 
-# 3. 書き出しの決定性: 2回書き出して完全一致（同じ JSON とダイジェスト）
+# 正規 JSON の digest を再計算して埋め込む補助（入力は digest 欄が先頭にある書き出し出力）
+resign_spec() {
+  in_file=$1
+  out_file=$2
+  body=$(sed 's/^{"digest":"[0-9a-f]\{64\}",/{/' "$in_file")
+  new_digest=$(printf '%s' "$body" | sha256sum | cut -d' ' -f1)
+  printf '%s' "$body" | sed "s/^{/{\"digest\":\"$new_digest\",/" > "$out_file"
+}
+
+# 3. v2 書き出しの決定性: 2回書き出して完全一致（同じ JSON とダイジェスト）
 "$exporter" > "$tmp/sample1.json"
 "$exporter" > "$tmp/sample2.json"
 cmp -s "$tmp/sample1.json" "$tmp/sample2.json"
 grep -q '"format":"karakuri-spec"' "$tmp/sample1.json"
-grep -q '"version":1' "$tmp/sample1.json"
+grep -q '"version":2' "$tmp/sample1.json"
 grep -q '"digest":"[0-9a-f]\{64\}"' "$tmp/sample1.json"
-echo "ok: deterministic export"
+grep -q '"conformance":{"reference_impl":' "$tmp/sample1.json"
+grep -q '"step_dt":0.016' "$tmp/sample1.json"
+grep -q '"uvs":\[' "$tmp/sample1.json"
+grep -q '"opacity":1.0' "$tmp/sample1.json"
+echo "ok: deterministic v2 export"
 
 # 4. 正常系: 終了コード0、verdict=verified（検証済み）、未検証の範囲あり明示、カバレッジ記録
 out=$("$checker" "$tmp/sample1.json")
@@ -36,7 +53,11 @@ echo "$out" | grep -q '未検証の範囲あり'
 echo "$out" | grep -q '"parameter_points_checked":45'
 echo "$out" | grep -q '"random_seed":42'
 echo "$out" | grep -q '"counterexamples":\[\]'
-echo "ok: valid sample spec (exit 0)"
+echo "$out" | grep -q '"id":"conformance","reason":[^}]*"verdict":"verified"'
+echo "$out" | grep -q '"id":"step_dt","reason":[^}]*"verdict":"verified"'
+echo "$out" | grep -q '"id":"mesh_uvs","reason":[^}]*"verdict":"verified"'
+echo "$out" | grep -q '"id":"part_opacity","reason":[^}]*"verdict":"verified"'
+echo "ok: valid v2 sample spec (exit 0)"
 
 # 5. 壊した仕様: 終了コード1、verdict=counterexample（反例あり）、想定した検査IDと反例種別
 expect_counterexample() {
@@ -71,6 +92,15 @@ expect_counterexample order_violation order_invariants order_invariant
 expect_counterexample mapping_out_of_range input_mapping_range input_mapping_range
 expect_counterexample physics_limit_violation physics_limits physics_acceleration_limit
 
+# 5b. v2 新規検査の反例検出（conformance・step_dt・UV・opacity）
+expect_counterexample conformance_neg_tol conformance conformance
+expect_counterexample conformance_bad_digest conformance conformance
+expect_counterexample step_dt_non_positive step_dt step_dt
+expect_counterexample physics_dt_mismatch step_dt step_dt
+expect_counterexample mesh_uv_mismatch mesh_uvs mesh_uv
+expect_counterexample part_opacity_out_of_range part_opacity part_opacity
+expect_counterexample part_opacity_negative part_opacity part_opacity
+
 # 6. 反例の再現記録と決定性（パラメータ値・物理の入力列/初期状態/dt/ステップ番号）
 set +e
 ce_stretch1=$("$checker" "$tmp/stretch_violation.json")
@@ -87,7 +117,7 @@ echo "$ce_phys1" | grep -q '"dt":0.016'
 echo "$ce_phys1" | grep -q '"step":'
 echo "ok: reproducible counterexamples"
 
-# 7. 未検証系（終了コード2）: ダイジェスト改ざん・本体改ざん・壊れたJSON・未知の版・存在しないファイル
+# 7. 未検証系（終了コード2）: ダイジェスト改ざん・本体改ざん・conformance改ざん・壊れたJSON・v1拒否・未知の版・欠落/非有限・存在しないファイル
 expect_unverified() {
   label=$1
   file=$2
@@ -115,16 +145,45 @@ expect_unverified digest_tampered "$tmp/bad_digest.json" "ダイジェスト不�
 sed 's/"siji_minimal"/"siji_tampered"/' "$tmp/sample1.json" > "$tmp/body_tampered.json"
 expect_unverified body_tampered "$tmp/body_tampered.json" "ダイジェスト不一致"
 
+# 7b2. conformance 節の改ざん（digest 対象に含まれていることの確認）
+sed 's/"sigil-karakuri-ref"/"tampered-ref"/' "$tmp/sample1.json" > "$tmp/conf_tampered.json"
+expect_unverified conformance_tampered "$tmp/conf_tampered.json" "ダイジェスト不一致"
+
 # 7c. 壊れた JSON
 printf '{broken json' > "$tmp/broken.json"
 expect_unverified broken_json "$tmp/broken.json" "JSONとして読めない"
 
-# 7d. 非対応の版番号
-sed 's/"version":1/"version":99/' "$tmp/sample1.json" > "$tmp/bad_version.json"
-expect_unverified bad_version "$tmp/bad_version.json" "非対応の karakuri-spec 版番号"
+# 7d. v1 仕様の拒否（版不一致、終了コード2）
+sed 's/"version":2}$/"version":1}/' "$tmp/sample1.json" > "$tmp/v1_raw.json"
+resign_spec "$tmp/v1_raw.json" "$tmp/v1_spec.json"
+expect_unverified v1_rejected "$tmp/v1_spec.json" "版不一致"
+
+# 7d2. 非対応の版番号（99）
+sed 's/"version":2}$/"version":99}/' "$tmp/sample1.json" > "$tmp/bad_version.json"
+expect_unverified bad_version "$tmp/bad_version.json" "版不一致"
 
 # 7e. 存在しないファイル
 expect_unverified missing_file "$tmp/does_not_exist.json" "仕様ファイルを読めない"
+
+# 7f. step_dt 欠落（ダイジェスト再署名済みで構造欠落として拒否）
+sed 's/"step_dt":[^,]*,//' "$tmp/sample1.json" > "$tmp/no_step_dt_raw.json"
+resign_spec "$tmp/no_step_dt_raw.json" "$tmp/no_step_dt.json"
+expect_unverified missing_step_dt "$tmp/no_step_dt.json" "step_dt"
+
+# 7g. conformance 許容誤差に非有限表現（JSON の NaN / 非数値 null）
+sed 's/"draw_order":{"abs":0.0,"rel":0.0}/"draw_order":{"abs":NaN,"rel":0.0}/' "$tmp/sample1.json" > "$tmp/nan_tol_json.json"
+expect_unverified conformance_nan_token "$tmp/nan_tol_json.json" "JSONとして読めない"
+sed 's/"draw_order":{"abs":0.0,"rel":0.0}/"draw_order":{"abs":null,"rel":0.0}/' "$tmp/sample1.json" > "$tmp/null_tol_raw.json"
+resign_spec "$tmp/null_tol_raw.json" "$tmp/null_tol.json"
+expect_unverified conformance_null_tol "$tmp/null_tol.json" "abs"
+
+# 7h. UV / opacity に非有限（null）を含む場合
+sed 's/"uvs":\[\[0.0,0.0\]/"uvs":[[null,0.0]/' "$tmp/sample1.json" > "$tmp/null_uv_raw.json"
+resign_spec "$tmp/null_uv_raw.json" "$tmp/null_uv.json"
+expect_unverified null_uv "$tmp/null_uv.json" "有限数値でない"
+sed 's/"opacity":1.0/"opacity":null/' "$tmp/sample1.json" > "$tmp/null_opacity_raw.json"
+resign_spec "$tmp/null_opacity_raw.json" "$tmp/null_opacity.json"
+expect_unverified null_opacity "$tmp/null_opacity.json" "opacity"
 
 # 8. 数値境界・エッジケース回帰テスト（PR #5 レビュー指摘4件）
 # 8a. 大きな回転角（1e20度）でも有限時間で終了し verified（終了コード0）
@@ -173,5 +232,84 @@ expect_counterexample wide_range_stretch stretch_ratio stretch_ratio
 
 # 8g. 入力写像のキー列が [input_min, input_max] を覆っていない場合に静的検査で検出（終了コード1）
 expect_counterexample mapping_uncovered_range references broken_reference
+
+# 9. Sigil 参照実装（sigil/karakuri/reference.sigil）のテスト
+# 9a. 決定的出力（既定パラメータ・パラメータ上書き＋step_count 指定）
+"$reference" "$tmp/sample1.json" > "$tmp/ref_default1.json"
+"$reference" "$tmp/sample1.json" > "$tmp/ref_default2.json"
+cmp -s "$tmp/ref_default1.json" "$tmp/ref_default2.json"
+grep -q '"spec_digest":"[0-9a-f]\{64\}"' "$tmp/ref_default1.json"
+grep -q '"step_count":0' "$tmp/ref_default1.json"
+grep -q '"part_id":"part_face"' "$tmp/ref_default1.json"
+grep -q '"asset_sha256":"[0-9a-f]\{64\}"' "$tmp/ref_default1.json"
+grep -q '"opacity":1.0' "$tmp/ref_default1.json"
+grep -q '"uvs":\[\[0.0,0.0\],\[1.0,0.0\],\[0.0,1.0\],\[1.0,1.0\]\]' "$tmp/ref_default1.json"
+grep -q '"triangles":\[\[0,1,2\],\[1,3,2\]\]' "$tmp/ref_default1.json"
+echo "ok: reference deterministic default output"
+
+printf '{"head_yaw":15.0,"hair_sway":0.5}' > "$tmp/params_pose.json"
+"$reference" "$tmp/sample1.json" --params "$tmp/params_pose.json" --step-count 5 > "$tmp/ref_pose1.json"
+"$reference" "$tmp/sample1.json" --params "$tmp/params_pose.json" --step-count 5 > "$tmp/ref_pose2.json"
+cmp -s "$tmp/ref_pose1.json" "$tmp/ref_pose2.json"
+grep -q '"step_count":5' "$tmp/ref_pose1.json"
+if cmp -s "$tmp/ref_default1.json" "$tmp/ref_pose1.json"; then
+  echo "NG: パラメータ変更後も参照実装の出力が変化していない"
+  exit 1
+fi
+echo "ok: reference deterministic pose output"
+
+# 9b. effective_draw_order 同点時のタイブレーク整列（② 基準 parts[].draw_order 昇順）
+"$exporter" --variant draw_order_tiebreak > "$tmp/tiebreak.json"
+out_tb_chk=$("$checker" "$tmp/tiebreak.json")
+echo "$out_tb_chk" | grep -q '"verdict":"verified"'
+printf '{"head_yaw":30.0}' > "$tmp/params_tie.json"
+"$reference" "$tmp/tiebreak.json" --params "$tmp/params_tie.json" > "$tmp/ref_tie.json"
+# 全3パーツが draw_order:20.0 で同点だが、基準 draw_order 昇順で part_z(10) -> part_a(20) -> part_b(30) に並ぶこと
+grep -q '"draw_order":20.0,[^}]*"part_id":"part_z".*"draw_order":20.0,[^}]*"part_id":"part_a".*"draw_order":20.0,[^}]*"part_id":"part_b"' "$tmp/ref_tie.json"
+echo "ok: reference tiebreak order (effective_draw_order -> base draw_order)"
+
+# 9c. effective_draw_order・基準 draw_order が同点時のタイブレーク整列（③ part_id UTF-8 バイト辞書順昇順）
+"$reference" "$tmp/draw_order_dup.json" > "$tmp/ref_tie_id.json"
+# part_face より先に定義上は後ろの part_dup_order が UTF-8 辞書順（'d' < 'f'）で先に来ること
+grep -q '"part_id":"part_dup_order".*"part_id":"part_face"' "$tmp/ref_tie_id.json"
+echo "ok: reference tiebreak order (part_id UTF-8 byte order)"
+
+# 9d. 評価結果が非有限値になった場合に描画指示を出さず失敗すること
+printf '{"head_yaw":30.0}' > "$tmp/params_overflow.json"
+set +e
+ref_ov=$("$reference" "$tmp/deform_overflow.json" --params "$tmp/params_overflow.json")
+code_ref_ov=$?
+set -e
+if [ "$code_ref_ov" -eq 0 ]; then
+  echo "NG: 非有限出力時に参照実装が終了コード 0 を返した"
+  echo "$ref_ov"
+  exit 1
+fi
+echo "$ref_ov" | grep -q '"ok":false'
+echo "$ref_ov" | grep -q '"error":"NonFiniteOutput"'
+echo "$ref_ov" | grep -q '"part_id":"part_overflow"'
+if echo "$ref_ov" | grep -q '"commands"'; then
+  echo "NG: 非有限出力時に commands が出力されている"
+  echo "$ref_ov"
+  exit 1
+fi
+echo "ok: reference fails closed on non-finite output without commands"
+
+# 9e. 参照実装も v1 仕様とダイジェスト不一致を拒否すること
+set +e
+ref_v1=$("$reference" "$tmp/v1_spec.json")
+code_ref_v1=$?
+set -e
+if [ "$code_ref_v1" -ne 2 ]; then
+  echo "NG: 参照実装は v1 仕様を終了コード 2 で拒否するはずが $code_ref_v1"
+  exit 1
+fi
+echo "$ref_v1" | grep -q '"error":"UnsupportedVersion"'
+echo "$ref_v1" | grep -q '版不一致'
+if echo "$ref_v1" | grep -q '"commands"'; then
+  echo "NG: v1 拒否時に commands が出力されている"
+  exit 1
+fi
+echo "ok: reference rejects v1 spec"
 
 echo "全テスト合格"
