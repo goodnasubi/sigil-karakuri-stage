@@ -168,4 +168,10 @@ echo "$out_sp" | grep -q '"parameter_points_checked":45'
 echo "$out_sp" | grep -q '物理積分の状態が非有限'
 echo "ok: stretch_and_physics_overflow preserves counterexample and unverified physics"
 
+# 8f. 広大範囲 [-2^1023, 2^1023] でも補間がオーバーフローせず中央格子点で伸び率違反を検出（終了コード1）
+expect_counterexample wide_range_stretch stretch_ratio stretch_ratio
+
+# 8g. 入力写像のキー列が [input_min, input_max] を覆っていない場合に静的検査で検出（終了コード1）
+expect_counterexample mapping_uncovered_range references broken_reference
+
 echo "全テスト合格"

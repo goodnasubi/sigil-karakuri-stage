@@ -1552,6 +1552,12 @@ fn run_static_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List<Cou
             }
             ki = ki + 1;
           }
+          let first_k = get_map_key(&m.keys, 0);
+          let last_k = get_map_key(&m.keys, m.keys.len() - 1);
+          if first_k.input > m.input_min || last_k.input < m.input_max {
+            ref_ok = false;
+            push_static_ce(&mut ces, "broken_reference", m.id.clone(), "入力写像のキー列が宣言した入力範囲 [input_min, input_max] を覆っていない");
+          }
         }
       }
       None => {}
@@ -1730,20 +1736,59 @@ fn run_static_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List<Cou
 // --- 評価関数（補間・デフォーマ・物理） ---
 
 fn lerp(a: Float, b: Float, t: Float) -> Float
-  intent "線形補間を返す"
+  intent "オーバーフローしない単調な線形補間を返す（非有限入力には NaN）"
   requires none
   ensures none
   effects none
 {
-  return a + (b - a) * t;
+  if !is_finite_f(a) || !is_finite_f(b) || !is_finite_f(t) {
+    return (0.0 / 0.0);
+  }
+  if t <= 0.0 {
+    return a;
+  }
+  if t >= 1.0 {
+    return b;
+  }
+  if (a >= 0.0 && b >= 0.0) || (a <= 0.0 && b <= 0.0) {
+    return a + (b - a) * t;
+  }
+  return a * (1.0 - t) + b * t;
+}
+
+fn seg_t(x: Float, x0: Float, x1: Float) -> Float
+  intent "区間 [x0, x1] 内での位置 x の割合 (x - x0) / (x1 - x0) をオーバーフローせずに返す"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(x) || !is_finite_f(x0) || !is_finite_f(x1) {
+    return (0.0 / 0.0);
+  }
+  let denom = x1 - x0;
+  let num = x - x0;
+  if is_finite_f(denom) && is_finite_f(num) {
+    if denom == 0.0 {
+      return 0.0;
+    }
+    return num / denom;
+  }
+  let s_denom = 0.5 * x1 - 0.5 * x0;
+  if !is_finite_f(s_denom) || s_denom == 0.0 {
+    return (0.0 / 0.0);
+  }
+  return (0.5 * x - 0.5 * x0) / s_denom;
 }
 
 fn clamp01(x: Float) -> Float
-  intent "値を [0.0, 1.0] に収める"
+  intent "値を [0.0, 1.0] に収める（非有限は NaN を維持）"
   requires none
   ensures none
   effects none
 {
+  if !is_finite_f(x) {
+    return (0.0 / 0.0);
+  }
   if x < 0.0 {
     return 0.0;
   }
@@ -1754,11 +1799,14 @@ fn clamp01(x: Float) -> Float
 }
 
 fn eval_mapping(m: &PInputMapping, x: Float) -> Float
-  intent "入力写像の区分線形補間を評価する"
+  intent "入力写像の区分線形補間を評価する（非有限入力は NaN）"
   requires none
   ensures none
   effects none
 {
+  if !is_finite_f(x) {
+    return (0.0 / 0.0);
+  }
   let n = m.keys.len();
   if n == 0 {
     return 0.0;
@@ -1776,11 +1824,7 @@ fn eval_mapping(m: &PInputMapping, x: Float) -> Float
     let k0 = get_map_key(&m.keys, i);
     let k1 = get_map_key(&m.keys, i + 1);
     if x >= k0.input && x <= k1.input {
-      let denom = k1.input - k0.input;
-      if denom == 0.0 {
-        return k0.value;
-      }
-      let t = (x - k0.input) / denom;
+      let t = seg_t(x, k0.input, k1.input);
       return lerp(k0.value, k1.value, t);
     }
     i = i + 1;
@@ -1789,11 +1833,15 @@ fn eval_mapping(m: &PInputMapping, x: Float) -> Float
 }
 
 fn eval_transform_key(keys: &List<PTransformKey>, p: Float) -> PTransformKey
-  intent "変換デフォーマのキー列をパラメータ値 p で区分線形補間する"
+  intent "変換デフォーマのキー列をパラメータ値 p で区分線形補間する（非有限入力は NaN）"
   requires none
   ensures none
   effects none
 {
+  if !is_finite_f(p) {
+    let nan = (0.0 / 0.0);
+    return PTransformKey { param: nan, tx: nan, ty: nan, rot_deg: nan, sx: nan, sy: nan, dz: nan };
+  }
   let n = keys.len();
   if n == 0 {
     return get_transform_key(&keys, 0);
@@ -1811,7 +1859,7 @@ fn eval_transform_key(keys: &List<PTransformKey>, p: Float) -> PTransformKey
     let k0 = get_transform_key(&keys, i);
     let k1 = get_transform_key(&keys, i + 1);
     if p >= k0.param && p <= k1.param {
-      let t = (p - k0.param) / (k1.param - k0.param);
+      let t = seg_t(p, k0.param, k1.param);
       return PTransformKey {
         param: p,
         tx: lerp(k0.tx, k1.tx, t),
@@ -1828,11 +1876,21 @@ fn eval_transform_key(keys: &List<PTransformKey>, p: Float) -> PTransformKey
 }
 
 fn eval_warp_key(keys: &List<PWarpKey>, p: Float) -> PWarpKey
-  intent "ワープデフォーマのキー列をパラメータ値 p で区分線形補間する"
+  intent "ワープデフォーマのキー列をパラメータ値 p で区分線形補間する（非有限入力は NaN）"
   requires none
   ensures none
   effects none
 {
+  if !is_finite_f(p) {
+    let nan = (0.0 / 0.0);
+    return PWarpKey {
+      param: nan,
+      o00: PVec2 { x: nan, y: nan },
+      o10: PVec2 { x: nan, y: nan },
+      o01: PVec2 { x: nan, y: nan },
+      o11: PVec2 { x: nan, y: nan },
+    };
+  }
   let n = keys.len();
   if n == 0 {
     return get_warp_key(&keys, 0);
@@ -1850,7 +1908,7 @@ fn eval_warp_key(keys: &List<PWarpKey>, p: Float) -> PWarpKey
     let k0 = get_warp_key(&keys, i);
     let k1 = get_warp_key(&keys, i + 1);
     if p >= k0.param && p <= k1.param {
-      let t = (p - k0.param) / (k1.param - k0.param);
+      let t = seg_t(p, k0.param, k1.param);
       return PWarpKey {
         param: p,
         o00: PVec2 { x: lerp(k0.o00.x, k1.o00.x, t), y: lerp(k0.o00.y, k1.o00.y, t) },
@@ -1912,8 +1970,8 @@ fn apply_deformer_chain(s: &PSpec, def_id: String, vals: &List<Float>, pt: PVec2
           } else {
             if d.kind == "warp" && d.has_warp {
               let wk = eval_warp_key(&d.warp_grid.keys, pval);
-              let u = clamp01((cur.x - d.warp_grid.x_min) / (d.warp_grid.x_max - d.warp_grid.x_min));
-              let v = clamp01((cur.y - d.warp_grid.y_min) / (d.warp_grid.y_max - d.warp_grid.y_min));
+              let u = clamp01(seg_t(cur.x, d.warp_grid.x_min, d.warp_grid.x_max));
+              let v = clamp01(seg_t(cur.y, d.warp_grid.y_min, d.warp_grid.y_max));
               let w00 = (1.0 - u) * (1.0 - v);
               let w10 = u * (1.0 - v);
               let w01 = (1.0 - u) * v;
@@ -2057,6 +2115,24 @@ fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ce
   ensures none
   effects none
 {
+  let mut vi_chk = 0;
+  while vi_chk < vals.len() {
+    match vals.get(vi_chk) {
+      Some(pv) => {
+        if !is_finite_f(pv) {
+          if flags.stretch_err == "" {
+            flags.stretch_err = "サンプル点のパラメータ値が非有限（オーバーフロー/NaN）";
+          }
+          if flags.order_err == "" {
+            flags.order_err = "サンプル点のパラメータ値が非有限（オーバーフロー/NaN）";
+          }
+          return;
+        }
+      }
+      None => {}
+    }
+    vi_chk = vi_chk + 1;
+  }
   // 1. 伸び率の上限
   if flags.stretch_ok && flags.stretch_err == "" {
     let mut pi = 0;

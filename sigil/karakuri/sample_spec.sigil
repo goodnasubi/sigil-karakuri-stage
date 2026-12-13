@@ -262,6 +262,43 @@ fn build_spec_internal(variant: String) -> MotionSpec
     parts.push(new_part("part_stretched", "face_base", h_face.clone(), "mesh_face", "def_overstretch", 50.0));
     physics.push(new_physics("phys_overflow", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", Float.from_bits(0x7FE0000000000000), "hair_sway", 1.0, 4.0, 40.0));
   }
+  if variant == "wide_range_stretch" {
+    // 範囲 [-2^1023, 2^1023] で両端 sx=1.0・中央 0.0 で sx=2.0、grid_steps=3 の中央格子点で伸び率違反を検出する
+    let big = Float.from_bits(0x7FE0000000000000);
+    let mut w_assets = List.new();
+    w_assets.push(new_asset("face_base", h_face.clone()));
+    let mut w_params = List.new();
+    w_params.push(new_param("wide_p", "Float", 0.0 - big, big, 0.0, "unit"));
+    let mut w_meshes = List.new();
+    w_meshes.push(rect_mesh("mesh_face", -10.0, -10.0, 10.0, 10.0));
+    let mut w_keys = List.new();
+    w_keys.push(new_transform_key(0.0 - big, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    w_keys.push(new_transform_key(0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 0.0));
+    w_keys.push(new_transform_key(big, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    let mut w_defs = List.new();
+    w_defs.push(new_transform_deformer("def_wide", "", "wide_p", w_keys));
+    let mut w_parts = List.new();
+    w_parts.push(new_part("part_wide", "face_base", h_face.clone(), "mesh_face", "def_wide", 10.0));
+    return new_motion_spec(
+      "wide_range_stretch",
+      w_assets,
+      w_params,
+      List.new(),
+      w_meshes,
+      w_defs,
+      w_parts,
+      List.new(),
+      new_invariants(1.5, List.new()),
+      new_validation_config(3, 8, 42, 10),
+    );
+  }
+  if variant == "mapping_uncovered_range" {
+    // 入力範囲 [-1, 1] に対してキー列が [0.0, 0.5] しか覆っていない不完全な写像
+    let mut unc_keys = List.new();
+    unc_keys.push(new_mapping_key(0.0, 0.0));
+    unc_keys.push(new_mapping_key(0.5, 10.0));
+    input_mappings.push(new_input_mapping("track_uncovered", "camera_head_x_unc", -1.0, 1.0, "head_yaw", unc_keys));
+  }
 
   let invariants = new_invariants(1.5, order_invs);
   let validation = new_validation_config(5, 16, 42, 60);
@@ -274,7 +311,7 @@ pub fn build_broken_variant(variant: String) -> Option<MotionSpec>
   ensures none
   effects none
 {
-  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" {
+  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" || variant == "wide_range_stretch" || variant == "mapping_uncovered_range" {
     return Some(build_spec_internal(variant));
   }
   return None;
