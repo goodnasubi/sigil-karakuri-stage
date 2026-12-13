@@ -2047,7 +2047,8 @@ fn clone_floats(xs: &List<Float>) -> List<Float>
 struct SampleFlags {
   stretch_ok: Bool,
   order_ok: Bool,
-  eval_error: String,
+  stretch_err: String,
+  order_err: String,
 }
 
 fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ces: &mut List<Counterexample>)
@@ -2056,13 +2057,10 @@ fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ce
   ensures none
   effects none
 {
-  if flags.eval_error != "" {
-    return;
-  }
   // 1. 伸び率の上限
-  if flags.stretch_ok {
+  if flags.stretch_ok && flags.stretch_err == "" {
     let mut pi = 0;
-    while pi < s.parts.len() && flags.stretch_ok && flags.eval_error == "" {
+    while pi < s.parts.len() && flags.stretch_ok && flags.stretch_err == "" {
       match s.parts.get(pi) {
         Some(pt) => {
           let mi = find_mesh(&s, pt.mesh_id.clone());
@@ -2072,12 +2070,12 @@ fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ce
                 // 全頂点を変形し、非有限（オーバーフロー/NaN）を拒否する
                 let mut def_verts = List.new();
                 let mut vi = 0;
-                while vi < m.vertices.len() && flags.eval_error == "" {
+                while vi < m.vertices.len() && flags.stretch_err == "" {
                   match m.vertices.get(vi) {
                     Some(v) => {
                       let nv = apply_deformer_chain(&s, pt.deformer_id.clone(), &vals, PVec2 { x: v.x, y: v.y });
                       if !is_finite_f(nv.x) || !is_finite_f(nv.y) {
-                        flags.eval_error = cat("変形後の頂点座標が非有限（オーバーフロー/NaN）: ", pt.id.clone());
+                        flags.stretch_err = cat("変形後の頂点座標が非有限（オーバーフロー/NaN）: ", pt.id.clone());
                       } else {
                         def_verts.push(nv);
                       }
@@ -2088,7 +2086,7 @@ fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ce
                 }
                 // 全三角形の各辺を検査
                 let mut ti = 0;
-                while ti < m.triangles.len() && flags.stretch_ok && flags.eval_error == "" {
+                while ti < m.triangles.len() && flags.stretch_ok && flags.stretch_err == "" {
                   match m.triangles.get(ti) {
                     Some(t) => {
                       let mut ea = empty_ints();
@@ -2100,7 +2098,7 @@ fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ce
                       ea.push(t.c);
                       eb.push(t.a);
                       let mut ei = 0;
-                      while ei < 3 && flags.stretch_ok && flags.eval_error == "" {
+                      while ei < 3 && flags.stretch_ok && flags.stretch_err == "" {
                         let ia = match ea.get(ei) {
                           Some(x) => x,
                           None => 0,
@@ -2116,12 +2114,12 @@ fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ce
                         let base_len = dist2(&oa, &ob);
                         let cur_len = dist2(&dva, &dvb);
                         if !is_finite_f(base_len) || !is_finite_f(cur_len) {
-                          flags.eval_error = cat("辺長の計算結果が非有限（オーバーフロー/NaN）: ", pt.id.clone());
+                          flags.stretch_err = cat("辺長の計算結果が非有限（オーバーフロー/NaN）: ", pt.id.clone());
                         } else {
                           if base_len > 0.0 {
                             let ratio = cur_len / base_len;
                             if !is_finite_f(ratio) {
-                              flags.eval_error = cat("伸び率の計算結果が非有限（オーバーフロー/NaN）: ", pt.id.clone());
+                              flags.stretch_err = cat("伸び率の計算結果が非有限（オーバーフロー/NaN）: ", pt.id.clone());
                             } else {
                               if ratio > s.max_stretch_ratio {
                                 flags.stretch_ok = false;
@@ -2171,9 +2169,9 @@ fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ce
   }
 
   // 2. 重なり順の不変条件
-  if flags.order_ok && flags.eval_error == "" {
+  if flags.order_ok && flags.order_err == "" {
     let mut oi = 0;
-    while oi < s.order_invariants.len() && flags.order_ok && flags.eval_error == "" {
+    while oi < s.order_invariants.len() && flags.order_ok && flags.order_err == "" {
       match s.order_invariants.get(oi) {
         Some(inv) => {
           let fi = find_part(&s, inv.front_part_id.clone());
@@ -2182,7 +2180,7 @@ fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ce
             let f_ord = effective_draw_order(&s, fi, &vals);
             let b_ord = effective_draw_order(&s, bi, &vals);
             if !is_finite_f(f_ord) || !is_finite_f(b_ord) {
-              flags.eval_error = "実効描画順の計算結果が非有限（オーバーフロー/NaN）";
+              flags.order_err = "実効描画順の計算結果が非有限（オーバーフロー/NaN）";
             } else {
               if f_ord <= b_ord {
                 flags.order_ok = false;
@@ -2251,9 +2249,11 @@ fn run_exhaustive_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List
   ensures none
   effects none
 {
-  let mut flags = SampleFlags { stretch_ok: true, order_ok: true, eval_error: "" };
+  let mut flags = SampleFlags { stretch_ok: true, order_ok: true, stretch_err: "", order_err: "" };
   let mut mapping_ok = true;
+  let mut mapping_err = "";
   let mut phys_ok = true;
+  let mut phys_err = "";
 
   let pcount = s.parameters.len();
   let mut endpoint_pts = 0;
@@ -2274,7 +2274,7 @@ fn run_exhaustive_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List
         k = k + 1;
       }
       let mut mask = 0;
-      while mask < total_masks && flags.eval_error == "" {
+      while mask < total_masks {
         let mut vals = List.new();
         let mut j = 0;
         while j < pcount {
@@ -2412,13 +2412,13 @@ fn run_exhaustive_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List
             Some(tp) => {
               // 格子点（端点含む）
               let mut g = 0;
-              while g < gs && flags.eval_error == "" {
+              while g < gs && mapping_err == "" {
                 let t = to_float(g) / to_float(gs - 1);
                 let inp = lerp(m.input_min, m.input_max, t);
                 let out_v = eval_mapping(&m, inp);
                 mapping_pts = mapping_pts + 1;
                 if !is_finite_f(out_v) {
-                  flags.eval_error = cat("入力写像の評価結果が非有限: ", m.id.clone());
+                  mapping_err = cat("入力写像の評価結果が非有限: ", m.id.clone());
                 } else {
                   if (out_v < tp.min || out_v > tp.max) && mapping_ok {
                     mapping_ok = false;
@@ -2455,13 +2455,13 @@ fn run_exhaustive_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List
               }
               // 乱数点
               let mut r = 0;
-              while r < s.random_samples && flags.eval_error == "" {
+              while r < s.random_samples && mapping_err == "" {
                 rng = next_lcg(rng);
                 let inp = lerp(m.input_min, m.input_max, lcg_unit(rng));
                 let out_v = eval_mapping(&m, inp);
                 mapping_pts = mapping_pts + 1;
                 if !is_finite_f(out_v) {
-                  flags.eval_error = cat("入力写像の評価結果が非有限: ", m.id.clone());
+                  mapping_err = cat("入力写像の評価結果が非有限: ", m.id.clone());
                 } else {
                   if (out_v < tp.min || out_v > tp.max) && mapping_ok {
                     mapping_ok = false;
@@ -2539,13 +2539,13 @@ fn run_exhaustive_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List
           let mut vel = 0.0;
           let mut step = 0;
           let mut violated_this = false;
-          while step < s.physics_steps && !violated_this && flags.eval_error == "" {
+          while step < s.physics_steps && !violated_this && phys_err == "" {
             let u = physics_seq_input(seq_id.clone(), step, u_min, u_max);
             let acc = ((0.0 - ph.stiffness) * pos - ph.damping * vel + ph.input_gain * u) / ph.mass;
             let next_vel = vel + ph.dt * acc;
             let next_pos = pos + ph.dt * next_vel;
             if !is_finite_f(acc) || !is_finite_f(next_vel) || !is_finite_f(next_pos) {
-              flags.eval_error = cat("物理積分の状態が非有限（オーバーフロー/NaN）: ", ph.id.clone());
+              phys_err = cat("物理積分の状態が非有限（オーバーフロー/NaN）: ", ph.id.clone());
             } else {
               if abs_f(acc) > ph.max_acceleration {
               phys_ok = false;
@@ -2643,25 +2643,58 @@ fn run_exhaustive_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List
     phi = phi + 1;
   }
 
-  if flags.stretch_ok {
-    checks.push(CheckItem { id: "stretch_ratio", verdict: "verified", reason: "全サンプル点で辺の伸び率が上限以内" });
-  } else {
+  if !flags.stretch_ok {
     checks.push(CheckItem { id: "stretch_ratio", verdict: "counterexample", reason: "伸び率上限を超えた点がある" });
-  }
-  if flags.order_ok {
-    checks.push(CheckItem { id: "order_invariants", verdict: "verified", reason: "全サンプル点でパーツの重なり順不変条件を維持" });
   } else {
+    if flags.stretch_err != "" {
+      checks.push(CheckItem { id: "stretch_ratio", verdict: "unverified", reason: flags.stretch_err.clone() });
+    } else {
+      checks.push(CheckItem { id: "stretch_ratio", verdict: "verified", reason: "全サンプル点で辺の伸び率が上限以内" });
+    }
+  }
+  if !flags.order_ok {
     checks.push(CheckItem { id: "order_invariants", verdict: "counterexample", reason: "パーツの重なり順が入れ替わった点がある" });
-  }
-  if mapping_ok {
-    checks.push(CheckItem { id: "input_mapping_range", verdict: "verified", reason: "全サンプル点で入力写像の結果がパラメータ範囲内" });
   } else {
+    if flags.order_err != "" {
+      checks.push(CheckItem { id: "order_invariants", verdict: "unverified", reason: flags.order_err.clone() });
+    } else {
+      checks.push(CheckItem { id: "order_invariants", verdict: "verified", reason: "全サンプル点でパーツの重なり順不変条件を維持" });
+    }
+  }
+  if !mapping_ok {
     checks.push(CheckItem { id: "input_mapping_range", verdict: "counterexample", reason: "入力写像の結果がパラメータ範囲を超えた点がある" });
-  }
-  if phys_ok {
-    checks.push(CheckItem { id: "physics_limits", verdict: "verified", reason: "規定入力列4種すべてで物理の変位・速度・加速度が上限以内" });
   } else {
+    if mapping_err != "" {
+      checks.push(CheckItem { id: "input_mapping_range", verdict: "unverified", reason: mapping_err.clone() });
+    } else {
+      checks.push(CheckItem { id: "input_mapping_range", verdict: "verified", reason: "全サンプル点で入力写像の結果がパラメータ範囲内" });
+    }
+  }
+  if !phys_ok {
     checks.push(CheckItem { id: "physics_limits", verdict: "counterexample", reason: "物理の変位・速度・加速度の上限を超えたステップがある" });
+  } else {
+    if phys_err != "" {
+      checks.push(CheckItem { id: "physics_limits", verdict: "unverified", reason: phys_err.clone() });
+    } else {
+      checks.push(CheckItem { id: "physics_limits", verdict: "verified", reason: "規定入力列4種すべてで物理の変位・速度・加速度が上限以内" });
+    }
+  }
+
+  let mut combined_err = "";
+  if flags.stretch_err != "" {
+    combined_err = flags.stretch_err;
+  } else {
+    if flags.order_err != "" {
+      combined_err = flags.order_err;
+    } else {
+      if mapping_err != "" {
+        combined_err = mapping_err;
+      } else {
+        if phys_err != "" {
+          combined_err = phys_err;
+        }
+      }
+    }
   }
 
   return Coverage {
@@ -2672,7 +2705,7 @@ fn run_exhaustive_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List
     random_seed: s.random_seed,
     input_mapping_points_checked: mapping_pts,
     physics_steps_per_sequence: s.physics_steps,
-    eval_error: flags.eval_error,
+    eval_error: combined_err,
   };
 }
 
@@ -2927,13 +2960,14 @@ fn evaluate_parsed_spec(spec: PSpec, digest: String) -> EvalOutput
   let mut exh_verdict = "unverified";
   if static_ok {
     cov = run_exhaustive_checks(&spec, &mut exh_checks, &mut ces);
-    if cov.eval_error != "" {
-      return unverified_output(cov.eval_error, digest);
-    }
-    if ces.len() == 0 {
-      exh_verdict = "verified";
-    } else {
+    if ces.len() > 0 {
       exh_verdict = "counterexample";
+    } else {
+      if cov.eval_error != "" {
+        exh_verdict = "unverified";
+      } else {
+        exh_verdict = "verified";
+      }
     }
   } else {
     exh_checks.push(CheckItem { id: "exhaustive_skipped", verdict: "unverified", reason: "静的検査に違反があるため全域検査を省略した" });
@@ -2943,14 +2977,24 @@ fn evaluate_parsed_spec(spec: PSpec, digest: String) -> EvalOutput
     true => "verified",
     false => "counterexample",
   };
-  let overall_verdict = match ces.len() == 0 {
-    true => "verified",
-    false => "counterexample",
-  };
-  let exit_code = match ces.len() == 0 {
-    true => 0,
-    false => 1,
-  };
+  let mut overall_verdict = "verified";
+  let mut exit_code = 0;
+  let mut reason_str = "静的検査・全域検査で反例なし（未検証の範囲あり）";
+  if ces.len() > 0 {
+    overall_verdict = "counterexample";
+    exit_code = 1;
+    if cov.eval_error != "" {
+      reason_str = cat("静的検査または全域検査で反例を検出した（一部検査は未完了: ", cat(cov.eval_error.clone(), "）"));
+    } else {
+      reason_str = "静的検査または全域検査で反例を検出した";
+    }
+  } else {
+    if cov.eval_error != "" {
+      overall_verdict = "unverified";
+      exit_code = 2;
+      reason_str = cov.eval_error.clone();
+    }
+  }
 
   // 結果 JSON の組み立て
   let mut b = List.new();
@@ -2959,6 +3003,9 @@ fn evaluate_parsed_spec(spec: PSpec, digest: String) -> EvalOutput
   unv_scopes.push(b_str(&mut b, "未検証の範囲あり: 段1は描画・実行部を含まないため実行時検査（段2バックエンド境界）は未検証"));
   if !static_ok {
     unv_scopes.push(b_str(&mut b, "未検証の範囲あり: 静的検査の違反により全域検査は未実施"));
+  }
+  if cov.eval_error != "" {
+    unv_scopes.push(b_str(&mut b, cat("未検証の範囲あり: ", cov.eval_error.clone())));
   }
 
   // parameter_ranges
@@ -3012,11 +3059,6 @@ fn evaluate_parsed_spec(spec: PSpec, digest: String) -> EvalOutput
   layers_f.push(JsonField.new("exhaustive", b_obj(&mut b, exh_f)));
   layers_f.push(JsonField.new("runtime", b_obj(&mut b, rt_f)));
   layers_f.push(JsonField.new("static", b_obj(&mut b, static_f)));
-
-  let reason_str = match ces.len() == 0 {
-    true => "静的検査・全域検査で反例なし（未検証の範囲あり）",
-    false => "静的検査または全域検査で反例を検出した",
-  };
 
   let mut root_f = empty_fields();
   root_f.push(JsonField.new("counterexamples", build_counterexamples_node(&mut b, &ces)));

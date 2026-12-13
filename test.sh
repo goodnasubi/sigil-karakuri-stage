@@ -139,8 +139,33 @@ expect_counterexample tiny_scale_stretch stretch_ratio stretch_ratio
 # 8c. パラメータが空のゼロ次元仕様で基準姿勢の重なり順違反を検出（終了コード1）
 expect_counterexample empty_params_order_violation order_invariants order_invariant
 
-# 8d. 変形オーバーフローによる非有限結果を未検証（終了コード2）として拒否
+# 8d. 変形オーバーフローによる非有限結果を未検証（終了コード2）として拒否（完了済みの静的検査結果も保持）
 "$exporter" --variant deform_overflow > "$tmp/deform_overflow.json"
 expect_unverified deform_overflow "$tmp/deform_overflow.json" "非有限"
+set +e
+out_ov=$("$checker" "$tmp/deform_overflow.json")
+set -e
+echo "$out_ov" | grep -q '"id":"param_ranges","reason":[^}]*"verdict":"verified"'
+echo "$out_ov" | grep -q '"parameter_points_checked":45'
+echo "ok: deform_overflow preserves completed static checks and coverage"
+
+# 8e. 伸び率反例を検出した後に物理で非有限が発生しても、反例・静的検査・未検証項目・カバレッジを保持する
+"$exporter" --variant stretch_and_physics_overflow > "$tmp/stretch_and_physics_overflow.json"
+set +e
+out_sp=$("$checker" "$tmp/stretch_and_physics_overflow.json")
+code_sp=$?
+set -e
+if [ "$code_sp" -ne 1 ]; then
+  echo "NG: stretch_and_physics_overflow は終了コード 1 のはずが $code_sp"
+  echo "$out_sp"
+  exit 1
+fi
+echo "$out_sp" | grep -q '"verdict":"counterexample"'
+echo "$out_sp" | grep -q '"kind":"stretch_ratio"'
+echo "$out_sp" | grep -q '"id":"param_ranges","reason":[^}]*"verdict":"verified"'
+echo "$out_sp" | grep -q '"id":"physics_limits","reason":[^}]*"verdict":"unverified"'
+echo "$out_sp" | grep -q '"parameter_points_checked":45'
+echo "$out_sp" | grep -q '物理積分の状態が非有限'
+echo "ok: stretch_and_physics_overflow preserves counterexample and unverified physics"
 
 echo "全テスト合格"

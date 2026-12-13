@@ -253,6 +253,16 @@ fn build_spec_internal(variant: String) -> MotionSpec
     );
   }
 
+  if variant == "stretch_and_physics_overflow" {
+    // 伸び率違反（反例）と物理の加速度オーバーフロー（非有限）が同時に起きるケース
+    let mut big_keys = List.new();
+    big_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    big_keys.push(new_transform_key(30.0, 0.0, 0.0, 0.0, 2.2, 1.0, 0.0));
+    deformers.push(new_transform_deformer("def_overstretch", "", "head_yaw", big_keys));
+    parts.push(new_part("part_stretched", "face_base", h_face.clone(), "mesh_face", "def_overstretch", 50.0));
+    physics.push(new_physics("phys_overflow", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", Float.from_bits(0x7FE0000000000000), "hair_sway", 1.0, 4.0, 40.0));
+  }
+
   let invariants = new_invariants(1.5, order_invs);
   let validation = new_validation_config(5, 16, 42, 60);
   return new_motion_spec("siji_minimal", assets, params, input_mappings, meshes, deformers, parts, physics, invariants, validation);
@@ -264,7 +274,7 @@ pub fn build_broken_variant(variant: String) -> Option<MotionSpec>
   ensures none
   effects none
 {
-  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" {
+  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" {
     return Some(build_spec_internal(variant));
   }
   return None;
