@@ -473,58 +473,163 @@ pub fn abs_f(x: Float) -> Float
   return x;
 }
 
-pub fn sqrt_f(x: Float) -> Float
-  intent "非負Floatの平方根をニュートン法で求める"
+fn f_norm_exp(bits: Int) -> Int
+  intent "有限で0でない正のFloatビット列から正規化バイアス付き指数を返す（非正規数は0以下）"
   requires none
   ensures none
   effects none
 {
-  if x <= 0.0 {
-    return 0.0;
+  let mut e = bits >> 52;
+  if e == 0 {
+    let mut m = bits;
+    e = 1;
+    while m < 0x10000000000000 {
+      m = m << 1;
+      e = e - 1;
+    }
   }
-  let mut g = x;
-  if g < 1.0 {
-    g = 1.0;
-  }
-  let mut i = 0;
-  while i < 32 {
-    g = 0.5 * (g + x / g);
-    i = i + 1;
-  }
-  return g;
+  return e;
 }
 
-fn wrap_rad(rad: Float) -> Float
-  intent "ラジアン角を [-pi, pi] に折りたたむ"
+fn f_norm_mant(bits: Int) -> Int
+  intent "有限で0でない正のFloatビット列から53ビット正規化仮数を返す"
   requires none
   ensures none
   effects none
 {
+  if (bits >> 52) != 0 {
+    return (bits & 0xFFFFFFFFFFFFF) | 0x10000000000000;
+  }
+  let mut m = bits;
+  while m < 0x10000000000000 {
+    m = m << 1;
+  }
+  return m;
+}
+
+pub fn fmod_f(x: Float, y: Float) -> Float
+  intent "IEEE 754 ビット列による有限時間・厳密な浮動小数点剰余（x mod y）を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let xb = Float.to_bits(x);
+  let yb = Float.to_bits(y);
+  let ax = xb & 0x7FFFFFFFFFFFFFFF;
+  let ay = yb & 0x7FFFFFFFFFFFFFFF;
+  let sign = xb & Int.min_value();
+  if ay == 0 || ay >= 0x7FF0000000000000 || ax >= 0x7FF0000000000000 {
+    return (0.0 / 0.0);
+  }
+  if ax <= ay {
+    if ax == ay {
+      return Float.from_bits(sign);
+    }
+    return x;
+  }
+  let mut e = f_norm_exp(ax);
+  let ey = f_norm_exp(ay);
+  let mut mx = f_norm_mant(ax);
+  let my = f_norm_mant(ay);
+  while e > ey {
+    let d = mx - my;
+    if d >= 0 {
+      if d == 0 {
+        return Float.from_bits(sign);
+      }
+      mx = d;
+    }
+    mx = mx << 1;
+    e = e - 1;
+  }
+  let d = mx - my;
+  if d >= 0 {
+    if d == 0 {
+      return Float.from_bits(sign);
+    }
+    mx = d;
+  }
+  while mx < 0x10000000000000 {
+    mx = mx << 1;
+    e = e - 1;
+  }
+  if e > 0 {
+    return Float.from_bits(sign | ((mx - 0x10000000000000) | (e << 52)));
+  }
+  return Float.from_bits(sign | (mx >> (1 - e)));
+}
+
+pub fn sqrt_f(x: Float) -> Float
+  intent "IEEE 754 指数正規化とニュートン法でスケール非依存に平方根を求める"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(x) || x < 0.0 {
+    return (0.0 / 0.0);
+  }
+  if x == 0.0 {
+    return 0.0;
+  }
+  let bits = Float.to_bits(x);
+  let mut e = f_norm_exp(bits) - 1023;
+  let mant = f_norm_mant(bits);
+  // m in [1.0, 2.0)
+  let mut m = Float.from_bits((1023 << 52) | (mant - 0x10000000000000));
+  if (e & 1) != 0 {
+    m = m * 2.0;
+    e = e - 1;
+  }
+  let half_e = e >> 1;
+  // m in [1.0, 4.0) なので初期値 1.5 から 12 回で IEEE 754 binary64 全精度に収束する
+  let mut g = 1.5;
+  let mut i = 0;
+  while i < 12 {
+    g = 0.5 * (g + m / g);
+    i = i + 1;
+  }
+  let gb = Float.to_bits(g);
+  return Float.from_bits(gb + (half_e << 52));
+}
+
+fn wrap_deg_to_rad(deg: Float) -> Float
+  intent "度数法の角を剰余で [-180, 180] へ有限時間で正規化しラジアンへ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_finite_f(deg) {
+    return (0.0 / 0.0);
+  }
+  let mut d = fmod_f(deg, 360.0);
+  if !is_finite_f(d) {
+    return (0.0 / 0.0);
+  }
+  if d > 180.0 {
+    d = d - 360.0;
+  }
+  if d < -180.0 {
+    d = d + 360.0;
+  }
   let pi = 3.141592653589793;
-  let two_pi = 6.283185307179586;
-  let mut r = rad;
-  while r > pi {
-    r = r - two_pi;
-  }
-  while r < 0.0 - pi {
-    r = r + two_pi;
-  }
-  return r;
+  return d * pi / 180.0;
 }
 
 pub fn sin_deg(deg: Float) -> Float
-  intent "度数法の正弦をテイラー級数で求める"
+  intent "度数法の正弦を有限時間正規化とテイラー級数で求める"
   requires none
   ensures none
   effects none
 {
-  let pi = 3.141592653589793;
-  let x = wrap_rad(deg * pi / 180.0);
+  let x = wrap_deg_to_rad(deg);
+  if !is_finite_f(x) {
+    return (0.0 / 0.0);
+  }
   let x2 = x * x;
   let mut term = x;
   let mut sum = x;
   let mut k = 1;
-  while k <= 8 {
+  while k <= 9 {
     let d1 = to_float(2 * k);
     let d2 = to_float(2 * k + 1);
     term = (0.0 - term) * x2 / (d1 * d2);
@@ -535,18 +640,20 @@ pub fn sin_deg(deg: Float) -> Float
 }
 
 pub fn cos_deg(deg: Float) -> Float
-  intent "度数法の余弦をテイラー級数で求める"
+  intent "度数法の余弦を有限時間正規化とテイラー級数で求める"
   requires none
   ensures none
   effects none
 {
-  let pi = 3.141592653589793;
-  let x = wrap_rad(deg * pi / 180.0);
+  let x = wrap_deg_to_rad(deg);
+  if !is_finite_f(x) {
+    return (0.0 / 0.0);
+  }
   let x2 = x * x;
   let mut term = 1.0;
   let mut sum = 1.0;
   let mut k = 1;
-  while k <= 8 {
+  while k <= 9 {
     let d1 = to_float(2 * k - 1);
     let d2 = to_float(2 * k);
     term = (0.0 - term) * x2 / (d1 * d2);

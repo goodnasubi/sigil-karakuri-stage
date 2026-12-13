@@ -196,6 +196,62 @@ fn build_spec_internal(variant: String) -> MotionSpec
   if variant == "physics_limit_violation" {
     physics.push(new_physics("phys_too_tight", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.8, "hair_sway", 0.05, 0.2, 5.0));
   }
+  if variant == "large_rot_deg" {
+    // 大きな有限回転角（1e20度）でも剰余正規化が有限時間で終了する
+    let mut rot_keys = List.new();
+    rot_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    rot_keys.push(new_transform_key(30.0, 0.0, 0.0, 100000000000000000000.0, 1.0, 1.0, 0.0));
+    deformers.push(new_transform_deformer("def_large_rot", "", "head_yaw", rot_keys));
+    parts.push(new_part("part_large_rot", "face_base", h_face.clone(), "mesh_face", "def_large_rot", 60.0));
+  }
+  if variant == "tiny_scale_stretch" {
+    // 基準辺長 1e-12 の微小メッシュを10倍拡大し、伸び率上限 1.5 違反を検出する
+    meshes.push(rect_mesh("mesh_tiny", 0.0, 0.0, 0.000000000001, 0.000000000001));
+    let mut scale_keys = List.new();
+    scale_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    scale_keys.push(new_transform_key(30.0, 0.0, 0.0, 0.0, 10.0, 10.0, 0.0));
+    deformers.push(new_transform_deformer("def_tiny_scale", "", "head_yaw", scale_keys));
+    parts.push(new_part("part_tiny", "face_base", h_face.clone(), "mesh_tiny", "def_tiny_scale", 61.0));
+  }
+  if variant == "deform_overflow" {
+    // 有限入力から変形計算がオーバーフローし Inf/NaN になるケース（未検証・終了コード2）
+    let mut ov_verts = List.new();
+    ov_verts.push(new_vec2(2.0, 0.0));
+    ov_verts.push(new_vec2(2.0, 1.0));
+    ov_verts.push(new_vec2(3.0, 0.0));
+    let mut ov_tris = List.new();
+    ov_tris.push(new_tri(0, 1, 2));
+    meshes.push(new_mesh("mesh_overflow", ov_verts, ov_tris));
+    let mut ov_keys = List.new();
+    ov_keys.push(new_transform_key(-30.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0));
+    ov_keys.push(new_transform_key(30.0, 0.0, 0.0, 0.0, Float.from_bits(0x7FE0000000000000), 1.0, 0.0));
+    deformers.push(new_transform_deformer("def_overflow", "", "head_yaw", ov_keys));
+    parts.push(new_part("part_overflow", "face_base", h_face.clone(), "mesh_overflow", "def_overflow", 62.0));
+  }
+  if variant == "empty_params_order_violation" {
+    // パラメータが空のゼロ次元仕様で、逆順の重なり順不変条件違反を検出する
+    let mut ep_assets = List.new();
+    ep_assets.push(new_asset("face_base", h_face.clone()));
+    let mut ep_meshes = List.new();
+    ep_meshes.push(rect_mesh("mesh_face", -10.0, -10.0, 10.0, 10.0));
+    let mut ep_parts = List.new();
+    ep_parts.push(new_part("part_front_bad", "face_base", h_face.clone(), "mesh_face", "", 0.0));
+    ep_parts.push(new_part("part_back_bad", "face_base", h_face.clone(), "mesh_face", "", 1.0));
+    let mut ep_order = List.new();
+    ep_order.push(new_order_invariant("part_front_bad", "part_back_bad"));
+    return new_motion_spec(
+      "empty_params_order_violation",
+      ep_assets,
+      List.new(),
+      List.new(),
+      ep_meshes,
+      List.new(),
+      ep_parts,
+      List.new(),
+      new_invariants(1.5, ep_order),
+      new_validation_config(5, 16, 42, 60),
+    );
+  }
 
   let invariants = new_invariants(1.5, order_invs);
   let validation = new_validation_config(5, 16, 42, 60);
@@ -208,7 +264,7 @@ pub fn build_broken_variant(variant: String) -> Option<MotionSpec>
   ensures none
   effects none
 {
-  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" {
+  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" {
     return Some(build_spec_internal(variant));
   }
   return None;

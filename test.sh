@@ -126,4 +126,21 @@ expect_unverified bad_version "$tmp/bad_version.json" "非対応の karakuri-spe
 # 7e. 存在しないファイル
 expect_unverified missing_file "$tmp/does_not_exist.json" "仕様ファイルを読めない"
 
+# 8. 数値境界・エッジケース回帰テスト（PR #5 レビュー指摘4件）
+# 8a. 大きな回転角（1e20度）でも有限時間で終了し verified（終了コード0）
+"$exporter" --variant large_rot_deg > "$tmp/large_rot_deg.json"
+out=$("$checker" "$tmp/large_rot_deg.json")
+echo "$out" | grep -q '"verdict":"verified"'
+echo "ok: large_rot_deg (exit 0, finite-time angle wrap)"
+
+# 8b. 微小スケール（1e-12）メッシュでの伸び率違反を検出（終了コード1）
+expect_counterexample tiny_scale_stretch stretch_ratio stretch_ratio
+
+# 8c. パラメータが空のゼロ次元仕様で基準姿勢の重なり順違反を検出（終了コード1）
+expect_counterexample empty_params_order_violation order_invariants order_invariant
+
+# 8d. 変形オーバーフローによる非有限結果を未検証（終了コード2）として拒否
+"$exporter" --variant deform_overflow > "$tmp/deform_overflow.json"
+expect_unverified deform_overflow "$tmp/deform_overflow.json" "非有限"
+
 echo "全テスト合格"
