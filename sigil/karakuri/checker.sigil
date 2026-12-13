@@ -1,0 +1,3038 @@
+module karakuri.checker
+  targets server
+  trust none
+
+// Karakuri 段1: 仕様チェッカ（描画なし）。
+// 仕様一覧 JSON（karakuri-spec）を読み、SHA-256 ダイジェスト検証、
+// ADR 0001 決定 3 の静的検査・全域検査を行い、3値判定と再現可能な反例を
+// 機械可読 JSON で標準出力へ出力する。
+// 終了コード: 0=検証済み（未検証範囲あり明示）, 1=反例あり, 2=未検証（入力破損・ダイジェスト不一致・検査未完了）。
+
+use karakuri.types.abs_f;
+use karakuri.types.b_arr;
+use karakuri.types.b_bool;
+use karakuri.types.b_float;
+use karakuri.types.b_int;
+use karakuri.types.b_null;
+use karakuri.types.b_obj;
+use karakuri.types.b_str;
+use karakuri.types.cat;
+use karakuri.types.cat3;
+use karakuri.types.compute_envelope_digest;
+use karakuri.types.cos_deg;
+use karakuri.types.empty_fields;
+use karakuri.types.empty_ints;
+use karakuri.types.is_finite_f;
+use karakuri.types.is_hex64;
+use karakuri.types.sin_deg;
+use karakuri.types.sqrt_f;
+
+// --- 内部データ構造 ---
+
+struct PAsset {
+  id: String,
+  sha256: String,
+}
+
+struct PParam {
+  id: String,
+  param_type: String,
+  min: Float,
+  max: Float,
+  default_val: Float,
+  unit: String,
+}
+
+struct PMapKey {
+  input: Float,
+  value: Float,
+}
+
+struct PInputMapping {
+  id: String,
+  input_name: String,
+  input_min: Float,
+  input_max: Float,
+  target_param_id: String,
+  keys: List<PMapKey>,
+}
+
+struct PVec2 {
+  x: Float,
+  y: Float,
+}
+
+struct PTri {
+  a: Int,
+  b: Int,
+  c: Int,
+}
+
+struct PMesh {
+  id: String,
+  vertices: List<PVec2>,
+  triangles: List<PTri>,
+}
+
+struct PTransformKey {
+  param: Float,
+  tx: Float,
+  ty: Float,
+  rot_deg: Float,
+  sx: Float,
+  sy: Float,
+  dz: Float,
+}
+
+struct PWarpKey {
+  param: Float,
+  o00: PVec2,
+  o10: PVec2,
+  o01: PVec2,
+  o11: PVec2,
+}
+
+struct PWarpGrid {
+  x_min: Float,
+  x_max: Float,
+  y_min: Float,
+  y_max: Float,
+  keys: List<PWarpKey>,
+}
+
+struct PDeformer {
+  id: String,
+  kind: String,
+  parent_id: String,
+  param_id: String,
+  transform_keys: List<PTransformKey>,
+  has_warp: Bool,
+  warp_grid: PWarpGrid,
+}
+
+struct PPart {
+  id: String,
+  asset_id: String,
+  asset_hash: String,
+  mesh_id: String,
+  deformer_id: String,
+  draw_order: Float,
+}
+
+struct PPhysics {
+  id: String,
+  model: String,
+  integrator: String,
+  dt: Float,
+  mass: Float,
+  stiffness: Float,
+  damping: Float,
+  input_param_id: String,
+  input_gain: Float,
+  target_param_id: String,
+  max_displacement: Float,
+  max_velocity: Float,
+  max_acceleration: Float,
+}
+
+struct POrderInv {
+  front_part_id: String,
+  back_part_id: String,
+}
+
+struct PSpec {
+  name: String,
+  assets: List<PAsset>,
+  parameters: List<PParam>,
+  input_mappings: List<PInputMapping>,
+  meshes: List<PMesh>,
+  deformers: List<PDeformer>,
+  parts: List<PPart>,
+  physics: List<PPhysics>,
+  max_stretch_ratio: Float,
+  order_invariants: List<POrderInv>,
+  grid_steps: Int,
+  random_samples: Int,
+  random_seed: Int,
+  physics_steps: Int,
+}
+
+struct CheckItem {
+  id: String,
+  verdict: String,
+  reason: String,
+}
+
+struct ParamVal {
+  id: String,
+  val: Float,
+}
+
+struct Counterexample {
+  layer: String,
+  kind: String,
+  target_id: String,
+  detail: String,
+  params: List<ParamVal>,
+  has_mapping: Bool,
+  input_name: String,
+  input_value: Float,
+  mapped_value: Float,
+  has_physics: Bool,
+  input_sequence_id: String,
+  init_pos: Float,
+  init_vel: Float,
+  dt: Float,
+  step: Int,
+  phys_input: Float,
+  phys_pos: Float,
+  phys_vel: Float,
+  phys_acc: Float,
+  observed: Float,
+  limit: Float,
+}
+
+struct Coverage {
+  parameter_points_checked: Int,
+  endpoint_points: Int,
+  grid_points: Int,
+  random_points: Int,
+  random_seed: Int,
+  input_mapping_points_checked: Int,
+  physics_steps_per_sequence: Int,
+}
+
+struct EvalOutput {
+  json: String,
+  code: Int,
+}
+
+// --- JSON 読み取り補助 ---
+
+fn find_field(nodes: &List<JsonNode>, obj_idx: Int, key: String) -> Int
+  intent "JSONオブジェクトから指定キーの子ノード番号を返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  match nodes.get(obj_idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Object(fields) => {
+          let mut i = 0;
+          while i < fields.len() {
+            match fields.get(i) {
+              Some(f) => {
+                if f.name() == key {
+                  return f.index();
+                }
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return -1;
+}
+
+fn as_str(nodes: &List<JsonNode>, idx: Int) -> Option<String>
+  intent "ノードを文字列として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Str(s) => {
+          return Some(s.clone());
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn as_int(nodes: &List<JsonNode>, idx: Int) -> Option<Int>
+  intent "ノードを整数として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Int(v) => {
+          return Some(v);
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn as_float(nodes: &List<JsonNode>, idx: Int) -> Option<Float>
+  intent "ノードを有限な浮動小数点数として読む（整数も許容）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Float(v) => {
+          if is_finite_f(v) {
+            return Some(v);
+          }
+          return None;
+        }
+        JsonNode.Int(v) => {
+          return Some(to_float(v));
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn is_null(nodes: &List<JsonNode>, idx: Int) -> Bool
+  intent "ノードが null か判定する"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return false;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Null => {
+          return true;
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return false;
+}
+
+fn as_array(nodes: &List<JsonNode>, idx: Int) -> Option<List<Int>>
+  intent "ノードを配列の要素インデックス一覧として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Array(items) => {
+          let mut out = empty_ints();
+          let mut i = 0;
+          while i < items.len() {
+            match items.get(i) {
+              Some(v) => {
+                out.push(v);
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+          return Some(out);
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn is_object(nodes: &List<JsonNode>, idx: Int) -> Bool
+  intent "ノードがオブジェクトか判定する"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return false;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Object(_) => {
+          return true;
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return false;
+}
+
+fn req_str(nodes: &List<JsonNode>, obj: Int, key: String) -> Result<String, String>
+  intent "必須の文字列フィールドを読む"
+  requires none
+  ensures none
+  effects none
+{
+  match as_str(&nodes, find_field(&nodes, obj, key.clone())) {
+    Some(v) => {
+      return Ok(v);
+    }
+    None => {
+      return Err(cat("文字列フィールドが欠落または型不正: ", key));
+    }
+  }
+  return Err("文字列フィールドが欠落または型不正");
+}
+
+fn req_int(nodes: &List<JsonNode>, obj: Int, key: String) -> Result<Int, String>
+  intent "必須の整数フィールドを読む"
+  requires none
+  ensures none
+  effects none
+{
+  match as_int(&nodes, find_field(&nodes, obj, key.clone())) {
+    Some(v) => {
+      return Ok(v);
+    }
+    None => {
+      return Err(cat("整数フィールドが欠落または型不正: ", key));
+    }
+  }
+  return Err("整数フィールドが欠落または型不正");
+}
+
+fn req_float(nodes: &List<JsonNode>, obj: Int, key: String) -> Result<Float, String>
+  intent "必須の有限数値フィールドを読む"
+  requires none
+  ensures none
+  effects none
+{
+  match as_float(&nodes, find_field(&nodes, obj, key.clone())) {
+    Some(v) => {
+      return Ok(v);
+    }
+    None => {
+      return Err(cat("数値フィールドが欠落または型不正: ", key));
+    }
+  }
+  return Err("数値フィールドが欠落または型不正");
+}
+
+fn parse_vec2(nodes: &List<JsonNode>, idx: Int) -> Result<PVec2, String>
+  intent "2要素数値配列を PVec2 として読む"
+  requires none
+  ensures none
+  effects none
+{
+  match as_array(&nodes, idx) {
+    Some(items) => {
+      if items.len() != 2 {
+        return Err("頂点座標は2要素配列である必要がある");
+      }
+      let mut x_idx = -1;
+      let mut y_idx = -1;
+      match items.get(0) {
+        Some(v) => {
+          x_idx = v;
+        }
+        None => {}
+      }
+      match items.get(1) {
+        Some(v) => {
+          y_idx = v;
+        }
+        None => {}
+      }
+      match as_float(&nodes, x_idx) {
+        Some(x) => {
+          match as_float(&nodes, y_idx) {
+            Some(y) => {
+              return Ok(PVec2 { x: x, y: y });
+            }
+            None => {
+              return Err("頂点y座標が有限数値でない");
+            }
+          }
+        }
+        None => {
+          return Err("頂点x座標が有限数値でない");
+        }
+      }
+    }
+    None => {
+      return Err("頂点座標が配列でない");
+    }
+  }
+  return Err("頂点座標の読込失敗");
+}
+
+fn dummy_warp() -> PWarpGrid
+  intent "空のワープ格子"
+  requires none
+  ensures none
+  effects none
+{
+  return PWarpGrid { x_min: 0.0, x_max: 1.0, y_min: 0.0, y_max: 1.0, keys: List.new() };
+}
+
+// --- spec 本体のデコード ---
+
+fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
+  intent "spec JSON オブジェクトを PSpec へデコードする"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_object(&nodes, spec_idx) {
+    return Err("spec が JSON オブジェクトでない");
+  }
+  let name = req_str(&nodes, spec_idx, "name")?;
+
+  // assets
+  let mut assets = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "assets")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("assets 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let h = req_str(&nodes, item, "sha256")?;
+            assets.push(PAsset { id: id, sha256: h });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("assets が配列でない");
+    }
+  }
+
+  // parameters
+  let mut parameters = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "parameters")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("parameters 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let pt = req_str(&nodes, item, "type")?;
+            let min = req_float(&nodes, item, "min")?;
+            let max = req_float(&nodes, item, "max")?;
+            let defv = req_float(&nodes, item, "default")?;
+            let unit = req_str(&nodes, item, "unit")?;
+            parameters.push(PParam { id: id, param_type: pt, min: min, max: max, default_val: defv, unit: unit });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("parameters が配列でない");
+    }
+  }
+
+  // input_mappings
+  let mut input_mappings = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "input_mappings")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("input_mappings 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let iname = req_str(&nodes, item, "input_name")?;
+            let imin = req_float(&nodes, item, "input_min")?;
+            let imax = req_float(&nodes, item, "input_max")?;
+            let tpid = req_str(&nodes, item, "target_param_id")?;
+            let mut keys = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "keys")) {
+              Some(karr) => {
+                let mut j = 0;
+                while j < karr.len() {
+                  match karr.get(j) {
+                    Some(kitem) => {
+                      if !is_object(&nodes, kitem) {
+                        return Err("input_mappings.keys 要素がオブジェクトでない");
+                      }
+                      let ki = req_float(&nodes, kitem, "input")?;
+                      let kv = req_float(&nodes, kitem, "value")?;
+                      keys.push(PMapKey { input: ki, value: kv });
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("input_mappings.keys が配列でない");
+              }
+            }
+            input_mappings.push(PInputMapping { id: id, input_name: iname, input_min: imin, input_max: imax, target_param_id: tpid, keys: keys });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("input_mappings が配列でない");
+    }
+  }
+
+  // meshes
+  let mut meshes = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "meshes")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("meshes 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let mut verts = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "vertices")) {
+              Some(varr) => {
+                let mut j = 0;
+                while j < varr.len() {
+                  match varr.get(j) {
+                    Some(vitem) => {
+                      let v = parse_vec2(&nodes, vitem)?;
+                      verts.push(v);
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("meshes.vertices が配列でない");
+              }
+            }
+            let mut tris = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "triangles")) {
+              Some(tarr) => {
+                let mut j = 0;
+                while j < tarr.len() {
+                  match tarr.get(j) {
+                    Some(titem) => {
+                      match as_array(&nodes, titem) {
+                        Some(ti) => {
+                          if ti.len() != 3 {
+                            return Err("triangles 要素は3要素配列である必要がある");
+                          }
+                          let mut ia = -1;
+                          let mut ib = -1;
+                          let mut ic = -1;
+                          match ti.get(0) {
+                            Some(x) => {
+                              ia = x;
+                            }
+                            None => {}
+                          }
+                          match ti.get(1) {
+                            Some(x) => {
+                              ib = x;
+                            }
+                            None => {}
+                          }
+                          match ti.get(2) {
+                            Some(x) => {
+                              ic = x;
+                            }
+                            None => {}
+                          }
+                          let mut a = 0;
+                          match as_int(&nodes, ia) {
+                            Some(v) => {
+                              a = v;
+                            }
+                            None => {
+                              return Err("三角形頂点インデックスが整数でない");
+                            }
+                          }
+                          let mut b = 0;
+                          match as_int(&nodes, ib) {
+                            Some(v) => {
+                              b = v;
+                            }
+                            None => {
+                              return Err("三角形頂点インデックスが整数でない");
+                            }
+                          }
+                          let mut c = 0;
+                          match as_int(&nodes, ic) {
+                            Some(v) => {
+                              c = v;
+                            }
+                            None => {
+                              return Err("三角形頂点インデックスが整数でない");
+                            }
+                          }
+                          tris.push(PTri { a: a, b: b, c: c });
+                        }
+                        None => {
+                          return Err("triangles 要素が配列でない");
+                        }
+                      }
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("meshes.triangles が配列でない");
+              }
+            }
+            meshes.push(PMesh { id: id, vertices: verts, triangles: tris });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("meshes が配列でない");
+    }
+  }
+
+  // deformers
+  let mut deformers = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "deformers")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("deformers 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let kind = req_str(&nodes, item, "kind")?;
+            let parent_id = req_str(&nodes, item, "parent_id")?;
+            let param_id = req_str(&nodes, item, "param_id")?;
+            let mut tkeys = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "transform_keys")) {
+              Some(karr) => {
+                let mut j = 0;
+                while j < karr.len() {
+                  match karr.get(j) {
+                    Some(kitem) => {
+                      if !is_object(&nodes, kitem) {
+                        return Err("transform_keys 要素がオブジェクトでない");
+                      }
+                      let p = req_float(&nodes, kitem, "param")?;
+                      let tx = req_float(&nodes, kitem, "tx")?;
+                      let ty = req_float(&nodes, kitem, "ty")?;
+                      let rd = req_float(&nodes, kitem, "rot_deg")?;
+                      let sx = req_float(&nodes, kitem, "sx")?;
+                      let sy = req_float(&nodes, kitem, "sy")?;
+                      let dz = req_float(&nodes, kitem, "dz")?;
+                      tkeys.push(PTransformKey { param: p, tx: tx, ty: ty, rot_deg: rd, sx: sx, sy: sy, dz: dz });
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("deformers.transform_keys が配列でない");
+              }
+            }
+            let wg_idx = find_field(&nodes, item, "warp_grid");
+            let mut has_warp = false;
+            let mut wg = dummy_warp();
+            if wg_idx < 0 {
+              return Err("deformers.warp_grid が欠落している");
+            }
+            if !is_null(&nodes, wg_idx) {
+              if !is_object(&nodes, wg_idx) {
+                return Err("deformers.warp_grid が null でもオブジェクトでもない");
+              }
+              has_warp = true;
+              let xmin = req_float(&nodes, wg_idx, "x_min")?;
+              let xmax = req_float(&nodes, wg_idx, "x_max")?;
+              let ymin = req_float(&nodes, wg_idx, "y_min")?;
+              let ymax = req_float(&nodes, wg_idx, "y_max")?;
+              let mut wkeys = List.new();
+              match as_array(&nodes, find_field(&nodes, wg_idx, "keys")) {
+                Some(warr) => {
+                  let mut j = 0;
+                  while j < warr.len() {
+                    match warr.get(j) {
+                      Some(witem) => {
+                        if !is_object(&nodes, witem) {
+                          return Err("warp_grid.keys 要素がオブジェクトでない");
+                        }
+                        let p = req_float(&nodes, witem, "param")?;
+                        match as_array(&nodes, find_field(&nodes, witem, "offsets")) {
+                          Some(oarr) => {
+                            if oarr.len() != 4 {
+                              return Err("warp_grid.keys.offsets は4点固定である必要がある");
+                            }
+                            let mut i0 = -1;
+                            let mut i1 = -1;
+                            let mut i2 = -1;
+                            let mut i3 = -1;
+                            match oarr.get(0) {
+                              Some(v) => {
+                                i0 = v;
+                              }
+                              None => {}
+                            }
+                            match oarr.get(1) {
+                              Some(v) => {
+                                i1 = v;
+                              }
+                              None => {}
+                            }
+                            match oarr.get(2) {
+                              Some(v) => {
+                                i2 = v;
+                              }
+                              None => {}
+                            }
+                            match oarr.get(3) {
+                              Some(v) => {
+                                i3 = v;
+                              }
+                              None => {}
+                            }
+                            let o00 = parse_vec2(&nodes, i0)?;
+                            let o10 = parse_vec2(&nodes, i1)?;
+                            let o01 = parse_vec2(&nodes, i2)?;
+                            let o11 = parse_vec2(&nodes, i3)?;
+                            wkeys.push(PWarpKey { param: p, o00: o00, o10: o10, o01: o01, o11: o11 });
+                          }
+                          None => {
+                            return Err("warp_grid.keys.offsets が配列でない");
+                          }
+                        }
+                      }
+                      None => {}
+                    }
+                    j = j + 1;
+                  }
+                }
+                None => {
+                  return Err("warp_grid.keys が配列でない");
+                }
+              }
+              wg = PWarpGrid { x_min: xmin, x_max: xmax, y_min: ymin, y_max: ymax, keys: wkeys };
+            }
+            deformers.push(PDeformer { id: id, kind: kind, parent_id: parent_id, param_id: param_id, transform_keys: tkeys, has_warp: has_warp, warp_grid: wg });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("deformers が配列でない");
+    }
+  }
+
+  // parts
+  let mut parts = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "parts")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("parts 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let aid = req_str(&nodes, item, "asset_id")?;
+            let ah = req_str(&nodes, item, "asset_hash")?;
+            let mid = req_str(&nodes, item, "mesh_id")?;
+            let did = req_str(&nodes, item, "deformer_id")?;
+            let dord = req_float(&nodes, item, "draw_order")?;
+            parts.push(PPart { id: id, asset_id: aid, asset_hash: ah, mesh_id: mid, deformer_id: did, draw_order: dord });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("parts が配列でない");
+    }
+  }
+
+  // physics
+  let mut physics = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "physics")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("physics 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let model = req_str(&nodes, item, "model")?;
+            let integ = req_str(&nodes, item, "integrator")?;
+            let dt = req_float(&nodes, item, "dt")?;
+            let mass = req_float(&nodes, item, "mass")?;
+            let stiff = req_float(&nodes, item, "stiffness")?;
+            let damp = req_float(&nodes, item, "damping")?;
+            let ipid = req_str(&nodes, item, "input_param_id")?;
+            let igain = req_float(&nodes, item, "input_gain")?;
+            let tpid = req_str(&nodes, item, "target_param_id")?;
+            let md = req_float(&nodes, item, "max_displacement")?;
+            let mv = req_float(&nodes, item, "max_velocity")?;
+            let ma = req_float(&nodes, item, "max_acceleration")?;
+            physics.push(PPhysics { id: id, model: model, integrator: integ, dt: dt, mass: mass, stiffness: stiff, damping: damp, input_param_id: ipid, input_gain: igain, target_param_id: tpid, max_displacement: md, max_velocity: mv, max_acceleration: ma });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("physics が配列でない");
+    }
+  }
+
+  // invariants
+  let inv_idx = find_field(&nodes, spec_idx, "invariants");
+  if !is_object(&nodes, inv_idx) {
+    return Err("invariants がオブジェクトでない");
+  }
+  let max_stretch = req_float(&nodes, inv_idx, "max_stretch_ratio")?;
+  let mut order_invs = List.new();
+  match as_array(&nodes, find_field(&nodes, inv_idx, "order_invariants")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("order_invariants 要素がオブジェクトでない");
+            }
+            let fp = req_str(&nodes, item, "front_part_id")?;
+            let bp = req_str(&nodes, item, "back_part_id")?;
+            order_invs.push(POrderInv { front_part_id: fp, back_part_id: bp });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("invariants.order_invariants が配列でない");
+    }
+  }
+
+  // validation
+  let val_idx = find_field(&nodes, spec_idx, "validation");
+  if !is_object(&nodes, val_idx) {
+    return Err("validation がオブジェクトでない");
+  }
+  let gsteps = req_int(&nodes, val_idx, "grid_steps")?;
+  let rsamps = req_int(&nodes, val_idx, "random_samples")?;
+  let rseed = req_int(&nodes, val_idx, "random_seed")?;
+  let psteps = req_int(&nodes, val_idx, "physics_steps")?;
+
+  return Ok(PSpec {
+    name: name,
+    assets: assets,
+    parameters: parameters,
+    input_mappings: input_mappings,
+    meshes: meshes,
+    deformers: deformers,
+    parts: parts,
+    physics: physics,
+    max_stretch_ratio: max_stretch,
+    order_invariants: order_invs,
+    grid_steps: gsteps,
+    random_samples: rsamps,
+    random_seed: rseed,
+    physics_steps: psteps,
+  });
+}
+
+// --- 検索補助 ---
+
+fn find_asset(s: &PSpec, id: String) -> Int
+  intent "assets 内の ID インデックスを返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.assets.len() {
+    match s.assets.get(i) {
+      Some(a) => {
+        if a.id == id {
+          return i;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn find_param(s: &PSpec, id: String) -> Int
+  intent "parameters 内の ID インデックスを返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.parameters.len() {
+    match s.parameters.get(i) {
+      Some(p) => {
+        if p.id == id {
+          return i;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn find_mesh(s: &PSpec, id: String) -> Int
+  intent "meshes 内の ID インデックスを返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.meshes.len() {
+    match s.meshes.get(i) {
+      Some(m) => {
+        if m.id == id {
+          return i;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn find_deformer(s: &PSpec, id: String) -> Int
+  intent "deformers 内の ID インデックスを返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.deformers.len() {
+    match s.deformers.get(i) {
+      Some(d) => {
+        if d.id == id {
+          return i;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn find_part(s: &PSpec, id: String) -> Int
+  intent "parts 内の ID インデックスを返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.parts.len() {
+    match s.parts.get(i) {
+      Some(pt) => {
+        if pt.id == id {
+          return i;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn contains_str(xs: &List<String>, v: String) -> Bool
+  intent "文字列一覧に値が含まれるか判定する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < xs.len() {
+    match xs.get(i) {
+      Some(x) => {
+        if x == v {
+          return true;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn push_static_ce(ces: &mut List<Counterexample>, kind: String, target_id: String, detail: String)
+  intent "静的検査の反例を追加する"
+  requires none
+  ensures none
+  effects none
+{
+  ces.push(Counterexample {
+    layer: "static",
+    kind: kind,
+    target_id: target_id,
+    detail: detail,
+    params: List.new(),
+    has_mapping: false,
+    input_name: "",
+    input_value: 0.0,
+    mapped_value: 0.0,
+    has_physics: false,
+    input_sequence_id: "",
+    init_pos: 0.0,
+    init_vel: 0.0,
+    dt: 0.0,
+    step: 0,
+    phys_input: 0.0,
+    phys_pos: 0.0,
+    phys_vel: 0.0,
+    phys_acc: 0.0,
+    observed: 0.0,
+    limit: 0.0,
+  });
+}
+
+fn get_vec2(vs: &List<PVec2>, idx: Int) -> PVec2
+  intent "頂点リストから指定インデックスの座標を複製して返す"
+  requires none
+  ensures none
+  effects none
+{
+  match vs.get(idx) {
+    Some(v) => {
+      return PVec2 { x: v.x, y: v.y };
+    }
+    None => {}
+  }
+  return PVec2 { x: 0.0, y: 0.0 };
+}
+
+fn get_map_key(ks: &List<PMapKey>, idx: Int) -> PMapKey
+  intent "写像キーリストから指定インデックスの要素を複製して返す"
+  requires none
+  ensures none
+  effects none
+{
+  match ks.get(idx) {
+    Some(k) => {
+      return PMapKey { input: k.input, value: k.value };
+    }
+    None => {}
+  }
+  return PMapKey { input: 0.0, value: 0.0 };
+}
+
+fn get_transform_key(ks: &List<PTransformKey>, idx: Int) -> PTransformKey
+  intent "変換キーリストから指定インデックスの要素を複製して返す"
+  requires none
+  ensures none
+  effects none
+{
+  match ks.get(idx) {
+    Some(k) => {
+      return PTransformKey { param: k.param, tx: k.tx, ty: k.ty, rot_deg: k.rot_deg, sx: k.sx, sy: k.sy, dz: k.dz };
+    }
+    None => {}
+  }
+  return PTransformKey { param: 0.0, tx: 0.0, ty: 0.0, rot_deg: 0.0, sx: 1.0, sy: 1.0, dz: 0.0 };
+}
+
+fn get_warp_key(ks: &List<PWarpKey>, idx: Int) -> PWarpKey
+  intent "ワープキーリストから指定インデックスの要素を複製して返す"
+  requires none
+  ensures none
+  effects none
+{
+  match ks.get(idx) {
+    Some(k) => {
+      return PWarpKey {
+        param: k.param,
+        o00: PVec2 { x: k.o00.x, y: k.o00.y },
+        o10: PVec2 { x: k.o10.x, y: k.o10.y },
+        o01: PVec2 { x: k.o01.x, y: k.o01.y },
+        o11: PVec2 { x: k.o11.x, y: k.o11.y },
+      };
+    }
+    None => {}
+  }
+  return PWarpKey {
+    param: 0.0,
+    o00: PVec2 { x: 0.0, y: 0.0 },
+    o10: PVec2 { x: 0.0, y: 0.0 },
+    o01: PVec2 { x: 0.0, y: 0.0 },
+    o11: PVec2 { x: 0.0, y: 0.0 },
+  };
+}
+
+fn dist2(a: &PVec2, b: &PVec2) -> Float
+  intent "2点間のユークリッド距離を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let dx = b.x - a.x;
+  let dy = b.y - a.y;
+  return sqrt_f(dx * dx + dy * dy);
+}
+
+// --- 静的検査（ADR 0001 決定 3 層1） ---
+
+fn run_static_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List<Counterexample>) -> Bool
+  intent "静的検査を実行し、すべて合格なら true を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut all_ok = true;
+
+  // 1. パラメータ範囲の矛盾
+  let mut param_ok = true;
+  let mut seen_params = List.new();
+  if s.name == "" {
+    param_ok = false;
+    push_static_ce(&mut ces, "param_range", "spec.name", "仕様名が空");
+  }
+  let mut i = 0;
+  while i < s.parameters.len() {
+    match s.parameters.get(i) {
+      Some(p) => {
+        if p.id == "" || contains_str(&seen_params, p.id.clone()) {
+          param_ok = false;
+          push_static_ce(&mut ces, "param_range", p.id.clone(), "パラメータIDが空または重複");
+        }
+        seen_params.push(p.id.clone());
+        if p.param_type != "Float" {
+          param_ok = false;
+          push_static_ce(&mut ces, "param_range", p.id.clone(), "パラメータ型が Float でない");
+        }
+        if p.min > p.max {
+          param_ok = false;
+          push_static_ce(&mut ces, "param_range", p.id.clone(), "パラメータ範囲が矛盾している（min > max）");
+        } else {
+          if p.default_val < p.min || p.default_val > p.max {
+            param_ok = false;
+            push_static_ce(&mut ces, "param_range", p.id.clone(), "既定値がパラメータ範囲 [min, max] の外にある");
+          }
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if param_ok {
+    checks.push(CheckItem { id: "param_ranges", verdict: "verified", reason: "全パラメータの範囲と既定値が整合している" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "param_ranges", verdict: "counterexample", reason: "パラメータ範囲に矛盾がある" });
+  }
+
+  // 2. 素材ハッシュの一致
+  let mut asset_ok = true;
+  let mut seen_assets = List.new();
+  i = 0;
+  while i < s.assets.len() {
+    match s.assets.get(i) {
+      Some(a) => {
+        if a.id == "" || contains_str(&seen_assets, a.id.clone()) {
+          asset_ok = false;
+          push_static_ce(&mut ces, "asset_hash", a.id.clone(), "素材IDが空または重複");
+        }
+        seen_assets.push(a.id.clone());
+        if !is_hex64(&a.sha256) {
+          asset_ok = false;
+          push_static_ce(&mut ces, "asset_hash", a.id.clone(), "素材のSHA-256が64文字小文字16進でない");
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  i = 0;
+  while i < s.parts.len() {
+    match s.parts.get(i) {
+      Some(pt) => {
+        if !is_hex64(&pt.asset_hash) {
+          asset_ok = false;
+          push_static_ce(&mut ces, "asset_hash", pt.id.clone(), "パーツのasset_hashが64文字小文字16進でない");
+        }
+        let ai = find_asset(&s, pt.asset_id.clone());
+        if ai < 0 {
+          asset_ok = false;
+          push_static_ce(&mut ces, "broken_reference", pt.id.clone(), cat("存在しない素材を参照: ", pt.asset_id.clone()));
+        } else {
+          match s.assets.get(ai) {
+            Some(a) => {
+              if a.sha256 != pt.asset_hash {
+                asset_ok = false;
+                push_static_ce(&mut ces, "asset_hash", pt.id.clone(), cat("パーツの素材ハッシュがassets表と一致しない: ", pt.asset_id.clone()));
+              }
+            }
+            None => {}
+          }
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if asset_ok {
+    checks.push(CheckItem { id: "asset_hashes", verdict: "verified", reason: "全パーツの素材ハッシュがassets表と一致している" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "asset_hashes", verdict: "counterexample", reason: "素材ハッシュの不一致または参照切れがある" });
+  }
+
+  // 3. 参照切れ・構造整合（メッシュ・デフォーマ・パーツ・入力写像・物理・破綻条件）
+  let mut ref_ok = true;
+  let mut seen_meshes = List.new();
+  i = 0;
+  while i < s.meshes.len() {
+    match s.meshes.get(i) {
+      Some(m) => {
+        if m.id == "" || contains_str(&seen_meshes, m.id.clone()) {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", m.id.clone(), "メッシュIDが空または重複");
+        }
+        seen_meshes.push(m.id.clone());
+        if m.vertices.len() < 3 || m.triangles.len() < 1 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", m.id.clone(), "メッシュは3頂点以上・1三角形以上が必要");
+        }
+        let mut ti = 0;
+        while ti < m.triangles.len() {
+          match m.triangles.get(ti) {
+            Some(t) => {
+              let vn = m.vertices.len();
+              if t.a < 0 || t.a >= vn || t.b < 0 || t.b >= vn || t.c < 0 || t.c >= vn {
+                ref_ok = false;
+                push_static_ce(&mut ces, "broken_reference", m.id.clone(), "三角形の頂点インデックスが範囲外");
+              } else {
+                if t.a == t.b || t.b == t.c || t.c == t.a {
+                  ref_ok = false;
+                  push_static_ce(&mut ces, "broken_reference", m.id.clone(), "三角形の頂点インデックスが重複");
+                } else {
+                  let va = get_vec2(&m.vertices, t.a);
+                  let vb = get_vec2(&m.vertices, t.b);
+                  let vc = get_vec2(&m.vertices, t.c);
+                  if dist2(&va, &vb) <= 0.0 || dist2(&vb, &vc) <= 0.0 || dist2(&vc, &va) <= 0.0 {
+                    ref_ok = false;
+                    push_static_ce(&mut ces, "broken_reference", m.id.clone(), "基準姿勢で辺長0の退化三角形がある");
+                  }
+                }
+              }
+            }
+            None => {}
+          }
+          ti = ti + 1;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+
+  let mut seen_defs = List.new();
+  i = 0;
+  while i < s.deformers.len() {
+    match s.deformers.get(i) {
+      Some(d) => {
+        if d.id == "" || contains_str(&seen_defs, d.id.clone()) {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", d.id.clone(), "デフォーマIDが空または重複");
+        }
+        seen_defs.push(d.id.clone());
+        if find_param(&s, d.param_id.clone()) < 0 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", d.id.clone(), cat("存在しないパラメータを参照: ", d.param_id.clone()));
+        }
+        if d.parent_id != "" && find_deformer(&s, d.parent_id.clone()) < 0 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", d.id.clone(), cat("存在しない親デフォーマを参照: ", d.parent_id.clone()));
+        }
+        if d.kind == "transform" {
+          if d.transform_keys.len() < 2 {
+            ref_ok = false;
+            push_static_ce(&mut ces, "broken_reference", d.id.clone(), "変換デフォーマは2点以上のキーが必要");
+          } else {
+            let mut ki = 1;
+            while ki < d.transform_keys.len() {
+              let prev_p = match d.transform_keys.get(ki - 1) {
+                Some(k) => k.param,
+                None => 0.0,
+              };
+              let cur_p = match d.transform_keys.get(ki) {
+                Some(k) => k.param,
+                None => 0.0,
+              };
+              if cur_p <= prev_p {
+                ref_ok = false;
+                push_static_ce(&mut ces, "broken_reference", d.id.clone(), "変換デフォーマのキー点が昇順でない");
+              }
+              ki = ki + 1;
+            }
+          }
+        } else {
+          if d.kind == "warp" {
+            if !d.has_warp || d.warp_grid.x_min >= d.warp_grid.x_max || d.warp_grid.y_min >= d.warp_grid.y_max {
+              ref_ok = false;
+              push_static_ce(&mut ces, "broken_reference", d.id.clone(), "ワープデフォーマの格子範囲が不正");
+            }
+            if d.warp_grid.keys.len() < 2 {
+              ref_ok = false;
+              push_static_ce(&mut ces, "broken_reference", d.id.clone(), "ワープデフォーマは2点以上のキーが必要");
+            } else {
+              let mut ki = 1;
+              while ki < d.warp_grid.keys.len() {
+                let prev_p = match d.warp_grid.keys.get(ki - 1) {
+                  Some(k) => k.param,
+                  None => 0.0,
+                };
+                let cur_p = match d.warp_grid.keys.get(ki) {
+                  Some(k) => k.param,
+                  None => 0.0,
+                };
+                if cur_p <= prev_p {
+                  ref_ok = false;
+                  push_static_ce(&mut ces, "broken_reference", d.id.clone(), "ワープデフォーマのキー点が昇順でない");
+                }
+                ki = ki + 1;
+              }
+            }
+          } else {
+            ref_ok = false;
+            push_static_ce(&mut ces, "broken_reference", d.id.clone(), cat("未対応のデフォーマ種別: ", d.kind.clone()));
+          }
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+
+  let mut seen_parts = List.new();
+  i = 0;
+  while i < s.parts.len() {
+    match s.parts.get(i) {
+      Some(pt) => {
+        if pt.id == "" || contains_str(&seen_parts, pt.id.clone()) {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", pt.id.clone(), "パーツIDが空または重複");
+        }
+        seen_parts.push(pt.id.clone());
+        if find_mesh(&s, pt.mesh_id.clone()) < 0 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", pt.id.clone(), cat("存在しないメッシュを参照: ", pt.mesh_id.clone()));
+        }
+        if pt.deformer_id != "" && find_deformer(&s, pt.deformer_id.clone()) < 0 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", pt.id.clone(), cat("存在しないデフォーマを参照: ", pt.deformer_id.clone()));
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+
+  let mut seen_maps = List.new();
+  i = 0;
+  while i < s.input_mappings.len() {
+    match s.input_mappings.get(i) {
+      Some(m) => {
+        if m.id == "" || contains_str(&seen_maps, m.id.clone()) {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", m.id.clone(), "入力写像IDが空または重複");
+        }
+        seen_maps.push(m.id.clone());
+        if m.input_min > m.input_max {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", m.id.clone(), "入力写像の範囲が矛盾（input_min > input_max）");
+        }
+        if find_param(&s, m.target_param_id.clone()) < 0 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", m.id.clone(), cat("存在しないパラメータを参照: ", m.target_param_id.clone()));
+        }
+        if m.keys.len() < 2 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", m.id.clone(), "入力写像のキー点は2点以上が必要");
+        } else {
+          let mut ki = 1;
+          while ki < m.keys.len() {
+            let prev_in = match m.keys.get(ki - 1) {
+              Some(k) => k.input,
+              None => 0.0,
+            };
+            let cur_in = match m.keys.get(ki) {
+              Some(k) => k.input,
+              None => 0.0,
+            };
+            if cur_in <= prev_in {
+              ref_ok = false;
+              push_static_ce(&mut ces, "broken_reference", m.id.clone(), "入力写像のキー点が昇順でない");
+            }
+            ki = ki + 1;
+          }
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+
+  i = 0;
+  while i < s.physics.len() {
+    match s.physics.get(i) {
+      Some(ph) => {
+        if find_param(&s, ph.input_param_id.clone()) < 0 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", ph.id.clone(), cat("物理の入力元パラメータが存在しない: ", ph.input_param_id.clone()));
+        }
+        if find_param(&s, ph.target_param_id.clone()) < 0 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", ph.id.clone(), cat("物理の出力先パラメータが存在しない: ", ph.target_param_id.clone()));
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+
+  if s.max_stretch_ratio <= 1.0 {
+    ref_ok = false;
+    push_static_ce(&mut ces, "broken_reference", "invariants.max_stretch_ratio", "max_stretch_ratio は 1.0 より大きい必要がある");
+  }
+  i = 0;
+  while i < s.order_invariants.len() {
+    match s.order_invariants.get(i) {
+      Some(oi) => {
+        if find_part(&s, oi.front_part_id.clone()) < 0 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", oi.front_part_id.clone(), "重なり順不変条件のfront_part_idが存在しない");
+        }
+        if find_part(&s, oi.back_part_id.clone()) < 0 {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", oi.back_part_id.clone(), "重なり順不変条件のback_part_idが存在しない");
+        }
+        if oi.front_part_id == oi.back_part_id {
+          ref_ok = false;
+          push_static_ce(&mut ces, "broken_reference", oi.front_part_id.clone(), "重なり順不変条件の前後パーツが同一");
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if s.grid_steps < 2 || s.random_samples < 1 || s.physics_steps < 1 {
+    ref_ok = false;
+    push_static_ce(&mut ces, "broken_reference", "validation", "validation 設定の点数・ステップ数が不足（grid_steps>=2, random_samples>=1, physics_steps>=1）");
+  }
+  if ref_ok {
+    checks.push(CheckItem { id: "references", verdict: "verified", reason: "パーツ・メッシュ・デフォーマ・パラメータ・物理・破綻条件の参照が整合している" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "references", verdict: "counterexample", reason: "参照切れまたは構造不正がある" });
+  }
+
+  // 4. デフォーマの循環検出
+  let mut cyc_ok = true;
+  i = 0;
+  while i < s.deformers.len() {
+    match s.deformers.get(i) {
+      Some(d) => {
+        let mut visited = List.new();
+        visited.push(d.id.clone());
+        let mut cur_parent = d.parent_id.clone();
+        let mut steps = 0;
+        let max_steps = s.deformers.len() + 1;
+        while cur_parent != "" && steps < max_steps {
+          if contains_str(&visited, cur_parent.clone()) {
+            cyc_ok = false;
+            push_static_ce(&mut ces, "deformer_cycle", d.id.clone(), cat("デフォーマの親子関係に循環がある: ", cur_parent.clone()));
+            cur_parent = "";
+          } else {
+            visited.push(cur_parent.clone());
+            let pi = find_deformer(&s, cur_parent.clone());
+            if pi < 0 {
+              cur_parent = "";
+            } else {
+              match s.deformers.get(pi) {
+                Some(pd) => {
+                  cur_parent = pd.parent_id.clone();
+                }
+                None => {
+                  cur_parent = "";
+                }
+              }
+            }
+          }
+          steps = steps + 1;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if cyc_ok {
+    checks.push(CheckItem { id: "deformer_cycles", verdict: "verified", reason: "デフォーマ木に循環がない" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "deformer_cycles", verdict: "counterexample", reason: "デフォーマに循環がある" });
+  }
+
+  // 5. 描画順の整合（重複なし）
+  let mut draw_ok = true;
+  i = 0;
+  while i < s.parts.len() {
+    match s.parts.get(i) {
+      Some(p1) => {
+        let mut j = i + 1;
+        while j < s.parts.len() {
+          match s.parts.get(j) {
+            Some(p2) => {
+              if p1.draw_order == p2.draw_order {
+                draw_ok = false;
+                push_static_ce(&mut ces, "draw_order", p1.id.clone(), cat("基準の描画順が重複している: ", p2.id.clone()));
+              }
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if draw_ok {
+    checks.push(CheckItem { id: "draw_order", verdict: "verified", reason: "全パーツの基準描画順が一意に定まっている" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "draw_order", verdict: "counterexample", reason: "パーツの描画順に重複がある" });
+  }
+
+  // 6. 物理係数の安定性条件（半陰的オイラー法）
+  let mut phys_ok = true;
+  i = 0;
+  while i < s.physics.len() {
+    match s.physics.get(i) {
+      Some(ph) => {
+        if ph.model != "damped_spring" || ph.integrator != "semi_implicit_euler" {
+          phys_ok = false;
+          push_static_ce(&mut ces, "physics_stability", ph.id.clone(), "物理モデルまたは積分法が仕様外");
+        } else {
+          if ph.dt <= 0.0 || ph.mass <= 0.0 || ph.stiffness <= 0.0 || ph.damping <= 0.0 || ph.max_displacement <= 0.0 || ph.max_velocity <= 0.0 || ph.max_acceleration <= 0.0 {
+            phys_ok = false;
+            push_static_ce(&mut ces, "physics_stability", ph.id.clone(), "物理の係数・刻み・上限は正の値が必要");
+          } else {
+            let gamma_dt = (ph.damping / ph.mass) * ph.dt;
+            let omega2_dt2 = (ph.stiffness / ph.mass) * ph.dt * ph.dt;
+            if gamma_dt >= 2.0 || omega2_dt2 + 2.0 * gamma_dt >= 4.0 {
+              phys_ok = false;
+              push_static_ce(&mut ces, "physics_stability", ph.id.clone(), "宣言した刻みdtで減衰付きバネ（半陰的オイラー）が不安定になる");
+            }
+          }
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if phys_ok {
+    checks.push(CheckItem { id: "physics_stability", verdict: "verified", reason: "全物理定義が宣言した刻みdtで線形安定条件を満たしている" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "physics_stability", verdict: "counterexample", reason: "物理係数が宣言した刻みdtで不安定" });
+  }
+
+  return all_ok;
+}
+
+// --- 評価関数（補間・デフォーマ・物理） ---
+
+fn lerp(a: Float, b: Float, t: Float) -> Float
+  intent "線形補間を返す"
+  requires none
+  ensures none
+  effects none
+{
+  return a + (b - a) * t;
+}
+
+fn clamp01(x: Float) -> Float
+  intent "値を [0.0, 1.0] に収める"
+  requires none
+  ensures none
+  effects none
+{
+  if x < 0.0 {
+    return 0.0;
+  }
+  if x > 1.0 {
+    return 1.0;
+  }
+  return x;
+}
+
+fn eval_mapping(m: &PInputMapping, x: Float) -> Float
+  intent "入力写像の区分線形補間を評価する"
+  requires none
+  ensures none
+  effects none
+{
+  let n = m.keys.len();
+  if n == 0 {
+    return 0.0;
+  }
+  let first = get_map_key(&m.keys, 0);
+  if x <= first.input {
+    return first.value;
+  }
+  let last = get_map_key(&m.keys, n - 1);
+  if x >= last.input {
+    return last.value;
+  }
+  let mut i = 0;
+  while i + 1 < n {
+    let k0 = get_map_key(&m.keys, i);
+    let k1 = get_map_key(&m.keys, i + 1);
+    if x >= k0.input && x <= k1.input {
+      let denom = k1.input - k0.input;
+      if denom == 0.0 {
+        return k0.value;
+      }
+      let t = (x - k0.input) / denom;
+      return lerp(k0.value, k1.value, t);
+    }
+    i = i + 1;
+  }
+  return last.value;
+}
+
+fn eval_transform_key(keys: &List<PTransformKey>, p: Float) -> PTransformKey
+  intent "変換デフォーマのキー列をパラメータ値 p で区分線形補間する"
+  requires none
+  ensures none
+  effects none
+{
+  let n = keys.len();
+  if n == 0 {
+    return get_transform_key(&keys, 0);
+  }
+  let first = get_transform_key(&keys, 0);
+  if p <= first.param {
+    return first;
+  }
+  let last = get_transform_key(&keys, n - 1);
+  if p >= last.param {
+    return last;
+  }
+  let mut i = 0;
+  while i + 1 < n {
+    let k0 = get_transform_key(&keys, i);
+    let k1 = get_transform_key(&keys, i + 1);
+    if p >= k0.param && p <= k1.param {
+      let t = (p - k0.param) / (k1.param - k0.param);
+      return PTransformKey {
+        param: p,
+        tx: lerp(k0.tx, k1.tx, t),
+        ty: lerp(k0.ty, k1.ty, t),
+        rot_deg: lerp(k0.rot_deg, k1.rot_deg, t),
+        sx: lerp(k0.sx, k1.sx, t),
+        sy: lerp(k0.sy, k1.sy, t),
+        dz: lerp(k0.dz, k1.dz, t),
+      };
+    }
+    i = i + 1;
+  }
+  return last;
+}
+
+fn eval_warp_key(keys: &List<PWarpKey>, p: Float) -> PWarpKey
+  intent "ワープデフォーマのキー列をパラメータ値 p で区分線形補間する"
+  requires none
+  ensures none
+  effects none
+{
+  let n = keys.len();
+  if n == 0 {
+    return get_warp_key(&keys, 0);
+  }
+  let first = get_warp_key(&keys, 0);
+  if p <= first.param {
+    return first;
+  }
+  let last = get_warp_key(&keys, n - 1);
+  if p >= last.param {
+    return last;
+  }
+  let mut i = 0;
+  while i + 1 < n {
+    let k0 = get_warp_key(&keys, i);
+    let k1 = get_warp_key(&keys, i + 1);
+    if p >= k0.param && p <= k1.param {
+      let t = (p - k0.param) / (k1.param - k0.param);
+      return PWarpKey {
+        param: p,
+        o00: PVec2 { x: lerp(k0.o00.x, k1.o00.x, t), y: lerp(k0.o00.y, k1.o00.y, t) },
+        o10: PVec2 { x: lerp(k0.o10.x, k1.o10.x, t), y: lerp(k0.o10.y, k1.o10.y, t) },
+        o01: PVec2 { x: lerp(k0.o01.x, k1.o01.x, t), y: lerp(k0.o01.y, k1.o01.y, t) },
+        o11: PVec2 { x: lerp(k0.o11.x, k1.o11.x, t), y: lerp(k0.o11.y, k1.o11.y, t) },
+      };
+    }
+    i = i + 1;
+  }
+  return last;
+}
+
+fn get_param_val(s: &PSpec, vals: &List<Float>, param_id: String) -> Float
+  intent "現在のサンプル点から指定パラメータの値を取得する"
+  requires none
+  ensures none
+  effects none
+{
+  let pi = find_param(&s, param_id);
+  if pi >= 0 {
+    match vals.get(pi) {
+      Some(v) => {
+        return v;
+      }
+      None => {}
+    }
+  }
+  return 0.0;
+}
+
+fn apply_deformer_chain(s: &PSpec, def_id: String, vals: &List<Float>, pt: PVec2) -> PVec2
+  intent "パーツのデフォーマから親へ順に変形を適用した頂点座標を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut cur = pt;
+  let mut cur_id = def_id;
+  let mut guard = 0;
+  let max_g = s.deformers.len() + 1;
+  while cur_id != "" && guard < max_g {
+    let di = find_deformer(&s, cur_id.clone());
+    if di < 0 {
+      cur_id = "";
+    } else {
+      match s.deformers.get(di) {
+        Some(d) => {
+          let pval = get_param_val(&s, &vals, d.param_id.clone());
+          if d.kind == "transform" {
+            let tk = eval_transform_key(&d.transform_keys, pval);
+            let sx_x = cur.x * tk.sx;
+            let sy_y = cur.y * tk.sy;
+            let c = cos_deg(tk.rot_deg);
+            let sn = sin_deg(tk.rot_deg);
+            let rx = sx_x * c - sy_y * sn + tk.tx;
+            let ry = sx_x * sn + sy_y * c + tk.ty;
+            cur = PVec2 { x: rx, y: ry };
+          } else {
+            if d.kind == "warp" && d.has_warp {
+              let wk = eval_warp_key(&d.warp_grid.keys, pval);
+              let u = clamp01((cur.x - d.warp_grid.x_min) / (d.warp_grid.x_max - d.warp_grid.x_min));
+              let v = clamp01((cur.y - d.warp_grid.y_min) / (d.warp_grid.y_max - d.warp_grid.y_min));
+              let w00 = (1.0 - u) * (1.0 - v);
+              let w10 = u * (1.0 - v);
+              let w01 = (1.0 - u) * v;
+              let w11 = u * v;
+              let dx = w00 * wk.o00.x + w10 * wk.o10.x + w01 * wk.o01.x + w11 * wk.o11.x;
+              let dy = w00 * wk.o00.y + w10 * wk.o10.y + w01 * wk.o01.y + w11 * wk.o11.y;
+              cur = PVec2 { x: cur.x + dx, y: cur.y + dy };
+            }
+          }
+          cur_id = d.parent_id.clone();
+        }
+        None => {
+          cur_id = "";
+        }
+      }
+    }
+    guard = guard + 1;
+  }
+  return cur;
+}
+
+fn effective_draw_order(s: &PSpec, part_idx: Int, vals: &List<Float>) -> Float
+  intent "指定パーツの実効描画順（基準 draw_order + 祖先デフォーマの dz 合計）を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut order = 0.0;
+  let mut cur_id = "";
+  match s.parts.get(part_idx) {
+    Some(pt) => {
+      order = pt.draw_order;
+      cur_id = pt.deformer_id.clone();
+    }
+    None => {
+      return 0.0;
+    }
+  }
+  let mut guard = 0;
+  let max_g = s.deformers.len() + 1;
+  while cur_id != "" && guard < max_g {
+    let di = find_deformer(&s, cur_id.clone());
+    if di < 0 {
+      cur_id = "";
+    } else {
+      match s.deformers.get(di) {
+        Some(d) => {
+          if d.kind == "transform" {
+            let pval = get_param_val(&s, &vals, d.param_id.clone());
+            let tk = eval_transform_key(&d.transform_keys, pval);
+            order = order + tk.dz;
+          }
+          cur_id = d.parent_id.clone();
+        }
+        None => {
+          cur_id = "";
+        }
+      }
+    }
+    guard = guard + 1;
+  }
+  return order;
+}
+
+// --- 決定的サンプリング（端点・格子点・固定乱数種） ---
+
+fn next_lcg(st: Int) -> Int
+  intent "63ビット決定的LCGで次の乱数状態を返す"
+  requires none
+  ensures none
+  effects none
+{
+  return (st * 1103515245 + 12345) & 0x7FFFFFFF;
+}
+
+fn lcg_unit(st: Int) -> Float
+  intent "31ビット乱数状態を [0.0, 1.0] の Float へ写像する"
+  requires none
+  ensures none
+  effects none
+{
+  return to_float(st) / 2147483647.0;
+}
+
+fn snapshot_params(s: &PSpec, vals: &List<Float>) -> List<ParamVal>
+  intent "パラメータ値列を名前付きリストへまとめる"
+  requires none
+  ensures none
+  effects none
+{
+  let mut out = List.new();
+  let mut i = 0;
+  while i < s.parameters.len() {
+    match s.parameters.get(i) {
+      Some(p) => {
+        let v = match vals.get(i) {
+          Some(fv) => fv,
+          None => p.default_val,
+        };
+        out.push(ParamVal { id: p.id.clone(), val: v });
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn clone_floats(xs: &List<Float>) -> List<Float>
+  intent "Float一覧を複製する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut out = List.new();
+  let mut i = 0;
+  while i < xs.len() {
+    match xs.get(i) {
+      Some(v) => {
+        out.push(v);
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+// --- 全域検査（ADR 0001 決定 3 層2） ---
+
+struct SampleFlags {
+  stretch_ok: Bool,
+  order_ok: Bool,
+}
+
+fn check_sample_point(s: &PSpec, vals: &List<Float>, flags: &mut SampleFlags, ces: &mut List<Counterexample>)
+  intent "1つのパラメータサンプル点で伸び率上限と重なり順不変条件を検査する"
+  requires none
+  ensures none
+  effects none
+{
+  // 1. 伸び率の上限
+  if flags.stretch_ok {
+    let mut pi = 0;
+    while pi < s.parts.len() && flags.stretch_ok {
+      match s.parts.get(pi) {
+        Some(pt) => {
+          let mi = find_mesh(&s, pt.mesh_id.clone());
+          if mi >= 0 {
+            match s.meshes.get(mi) {
+              Some(m) => {
+                // 全頂点を変形
+                let mut def_verts = List.new();
+                let mut vi = 0;
+                while vi < m.vertices.len() {
+                  match m.vertices.get(vi) {
+                    Some(v) => {
+                      let nv = apply_deformer_chain(&s, pt.deformer_id.clone(), &vals, PVec2 { x: v.x, y: v.y });
+                      def_verts.push(nv);
+                    }
+                    None => {}
+                  }
+                  vi = vi + 1;
+                }
+                // 全三角形の各辺を検査
+                let mut ti = 0;
+                while ti < m.triangles.len() && flags.stretch_ok {
+                  match m.triangles.get(ti) {
+                    Some(t) => {
+                      let mut ea = empty_ints();
+                      let mut eb = empty_ints();
+                      ea.push(t.a);
+                      eb.push(t.b);
+                      ea.push(t.b);
+                      eb.push(t.c);
+                      ea.push(t.c);
+                      eb.push(t.a);
+                      let mut ei = 0;
+                      while ei < 3 && flags.stretch_ok {
+                        let ia = match ea.get(ei) {
+                          Some(x) => x,
+                          None => 0,
+                        };
+                        let ib = match eb.get(ei) {
+                          Some(x) => x,
+                          None => 0,
+                        };
+                        let oa = get_vec2(&m.vertices, ia);
+                        let ob = get_vec2(&m.vertices, ib);
+                        let dva = get_vec2(&def_verts, ia);
+                        let dvb = get_vec2(&def_verts, ib);
+                        let base_len = dist2(&oa, &ob);
+                        let cur_len = dist2(&dva, &dvb);
+                        if base_len > 0.0 {
+                          let ratio = cur_len / base_len;
+                          if ratio > s.max_stretch_ratio {
+                            flags.stretch_ok = false;
+                            ces.push(Counterexample {
+                              layer: "exhaustive",
+                              kind: "stretch_ratio",
+                              target_id: pt.id.clone(),
+                              detail: "辺の伸び率が max_stretch_ratio を超えた",
+                              params: snapshot_params(&s, &vals),
+                              has_mapping: false,
+                              input_name: "",
+                              input_value: 0.0,
+                              mapped_value: 0.0,
+                              has_physics: false,
+                              input_sequence_id: "",
+                              init_pos: 0.0,
+                              init_vel: 0.0,
+                              dt: 0.0,
+                              step: 0,
+                              phys_input: 0.0,
+                              phys_pos: 0.0,
+                              phys_vel: 0.0,
+                              phys_acc: 0.0,
+                              observed: ratio,
+                              limit: s.max_stretch_ratio,
+                            });
+                          }
+                        }
+                        ei = ei + 1;
+                      }
+                    }
+                    None => {}
+                  }
+                  ti = ti + 1;
+                }
+              }
+              None => {}
+            }
+          }
+        }
+        None => {}
+      }
+      pi = pi + 1;
+    }
+  }
+
+  // 2. 重なり順の不変条件
+  if flags.order_ok {
+    let mut oi = 0;
+    while oi < s.order_invariants.len() && flags.order_ok {
+      match s.order_invariants.get(oi) {
+        Some(inv) => {
+          let fi = find_part(&s, inv.front_part_id.clone());
+          let bi = find_part(&s, inv.back_part_id.clone());
+          if fi >= 0 && bi >= 0 {
+            let f_ord = effective_draw_order(&s, fi, &vals);
+            let b_ord = effective_draw_order(&s, bi, &vals);
+            if f_ord <= b_ord {
+              flags.order_ok = false;
+              ces.push(Counterexample {
+                layer: "exhaustive",
+                kind: "order_invariant",
+                target_id: cat3(inv.front_part_id.clone(), ">", inv.back_part_id.clone()),
+                detail: "パーツの前後関係（重なり順の不変条件）が入れ替わった",
+                params: snapshot_params(&s, &vals),
+                has_mapping: false,
+                input_name: "",
+                input_value: 0.0,
+                mapped_value: 0.0,
+                has_physics: false,
+                input_sequence_id: "",
+                init_pos: 0.0,
+                init_vel: 0.0,
+                dt: 0.0,
+                step: 0,
+                phys_input: 0.0,
+                phys_pos: 0.0,
+                phys_vel: 0.0,
+                phys_acc: 0.0,
+                observed: f_ord,
+                limit: b_ord,
+              });
+            }
+          }
+        }
+        None => {}
+      }
+      oi = oi + 1;
+    }
+  }
+}
+
+fn physics_seq_input(seq_id: String, step: Int, u_min: Float, u_max: Float) -> Float
+  intent "固定入力列の識別子とステップ番号から決定的な入力値を返す"
+  requires none
+  ensures none
+  effects none
+{
+  if seq_id == "step_max" {
+    return u_max;
+  }
+  if seq_id == "step_min" {
+    return u_min;
+  }
+  if seq_id == "impulse_max" {
+    if step == 0 {
+      return u_max;
+    }
+    return 0.0;
+  }
+  // oscillate_full
+  if (step % 2) == 0 {
+    return u_max;
+  }
+  return u_min;
+}
+
+fn run_exhaustive_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List<Counterexample>) -> Coverage
+  intent "全域検査（伸び率・重なり順・入力写像範囲・物理上限）を実行しカバレッジを返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut flags = SampleFlags { stretch_ok: true, order_ok: true };
+  let mut mapping_ok = true;
+  let mut phys_ok = true;
+
+  let pcount = s.parameters.len();
+  let mut endpoint_pts = 0;
+  let mut grid_pts = 0;
+  let mut random_pts = 0;
+
+  // 1) 端点サンプリング（pcount <= 6 は全 2^pcount 端点、それ以上は各軸端点 + 全min/全max）
+  if pcount > 0 && pcount <= 6 {
+    let mut total_masks = 1;
+    let mut k = 0;
+    while k < pcount {
+      total_masks = total_masks * 2;
+      k = k + 1;
+    }
+    let mut mask = 0;
+    while mask < total_masks {
+      let mut vals = List.new();
+      let mut j = 0;
+      while j < pcount {
+        match s.parameters.get(j) {
+          Some(p) => {
+            if ((mask >> j) & 1) == 0 {
+              vals.push(p.min);
+            } else {
+              vals.push(p.max);
+            }
+          }
+          None => {}
+        }
+        j = j + 1;
+      }
+      check_sample_point(&s, &vals, &mut flags, &mut ces);
+      endpoint_pts = endpoint_pts + 1;
+      mask = mask + 1;
+    }
+  } else {
+    if pcount > 6 {
+      // 全min・全max + 各軸単独の min/max
+      let mut mins = List.new();
+      let mut maxs = List.new();
+      let mut j = 0;
+      while j < pcount {
+        match s.parameters.get(j) {
+          Some(p) => {
+            mins.push(p.min);
+            maxs.push(p.max);
+          }
+          None => {}
+        }
+        j = j + 1;
+      }
+      check_sample_point(&s, &mins, &mut flags, &mut ces);
+      check_sample_point(&s, &maxs, &mut flags, &mut ces);
+      endpoint_pts = endpoint_pts + 2;
+    }
+  }
+
+  // 2) 格子点サンプリング
+  let gs = s.grid_steps;
+  if pcount > 0 && pcount <= 3 {
+    let mut total_grid = 1;
+    let mut k = 0;
+    while k < pcount {
+      total_grid = total_grid * gs;
+      k = k + 1;
+    }
+    let mut idx = 0;
+    while idx < total_grid {
+      let mut rem = idx;
+      let mut vals = List.new();
+      let mut j = 0;
+      while j < pcount {
+        let g = rem % gs;
+        rem = rem / gs;
+        match s.parameters.get(j) {
+          Some(p) => {
+            let t = to_float(g) / to_float(gs - 1);
+            vals.push(lerp(p.min, p.max, t));
+          }
+          None => {}
+        }
+        j = j + 1;
+      }
+      check_sample_point(&s, &vals, &mut flags, &mut ces);
+      grid_pts = grid_pts + 1;
+      idx = idx + 1;
+    }
+  } else {
+    if pcount > 3 {
+      // 各軸スイープ（他は既定値）
+      let mut axis = 0;
+      while axis < pcount {
+        let mut g = 0;
+        while g < gs {
+          let mut vals = List.new();
+          let mut j = 0;
+          while j < pcount {
+            match s.parameters.get(j) {
+              Some(p) => {
+                if j == axis {
+                  let t = to_float(g) / to_float(gs - 1);
+                  vals.push(lerp(p.min, p.max, t));
+                } else {
+                  vals.push(p.default_val);
+                }
+              }
+              None => {}
+            }
+            j = j + 1;
+          }
+          check_sample_point(&s, &vals, &mut flags, &mut ces);
+          grid_pts = grid_pts + 1;
+          g = g + 1;
+        }
+        axis = axis + 1;
+      }
+    }
+  }
+
+  // 3) 固定乱数種によるサンプリング
+  let mut rng = s.random_seed & 0x7FFFFFFF;
+  if pcount > 0 {
+    let mut r = 0;
+    while r < s.random_samples {
+      let mut vals = List.new();
+      let mut j = 0;
+      while j < pcount {
+        rng = next_lcg(rng);
+        let u = lcg_unit(rng);
+        match s.parameters.get(j) {
+          Some(p) => {
+            vals.push(lerp(p.min, p.max, u));
+          }
+          None => {}
+        }
+        j = j + 1;
+      }
+      check_sample_point(&s, &vals, &mut flags, &mut ces);
+      random_pts = random_pts + 1;
+      r = r + 1;
+    }
+  }
+
+  // 4) 入力写像がパラメータ範囲に収まることの全域検査
+  let mut mapping_pts = 0;
+  let mut mi = 0;
+  while mi < s.input_mappings.len() {
+    match s.input_mappings.get(mi) {
+      Some(m) => {
+        let tpi = find_param(&s, m.target_param_id.clone());
+        if tpi >= 0 {
+          match s.parameters.get(tpi) {
+            Some(tp) => {
+              // 格子点（端点含む）
+              let mut g = 0;
+              while g < gs {
+                let t = to_float(g) / to_float(gs - 1);
+                let inp = lerp(m.input_min, m.input_max, t);
+                let out_v = eval_mapping(&m, inp);
+                mapping_pts = mapping_pts + 1;
+                if (out_v < tp.min || out_v > tp.max) && mapping_ok {
+                  mapping_ok = false;
+                  let lim = match out_v < tp.min {
+                    true => tp.min,
+                    false => tp.max,
+                  };
+                  ces.push(Counterexample {
+                    layer: "exhaustive",
+                    kind: "input_mapping_range",
+                    target_id: m.id.clone(),
+                    detail: cat("入力写像の結果がパラメータ範囲を超えた: ", tp.id.clone()),
+                    params: List.new(),
+                    has_mapping: true,
+                    input_name: m.input_name.clone(),
+                    input_value: inp,
+                    mapped_value: out_v,
+                    has_physics: false,
+                    input_sequence_id: "",
+                    init_pos: 0.0,
+                    init_vel: 0.0,
+                    dt: 0.0,
+                    step: 0,
+                    phys_input: 0.0,
+                    phys_pos: 0.0,
+                    phys_vel: 0.0,
+                    phys_acc: 0.0,
+                    observed: out_v,
+                    limit: lim,
+                  });
+                }
+                g = g + 1;
+              }
+              // 乱数点
+              let mut r = 0;
+              while r < s.random_samples {
+                rng = next_lcg(rng);
+                let inp = lerp(m.input_min, m.input_max, lcg_unit(rng));
+                let out_v = eval_mapping(&m, inp);
+                mapping_pts = mapping_pts + 1;
+                if (out_v < tp.min || out_v > tp.max) && mapping_ok {
+                  mapping_ok = false;
+                  let lim = match out_v < tp.min {
+                    true => tp.min,
+                    false => tp.max,
+                  };
+                  ces.push(Counterexample {
+                    layer: "exhaustive",
+                    kind: "input_mapping_range",
+                    target_id: m.id.clone(),
+                    detail: cat("入力写像の結果がパラメータ範囲を超えた: ", tp.id.clone()),
+                    params: List.new(),
+                    has_mapping: true,
+                    input_name: m.input_name.clone(),
+                    input_value: inp,
+                    mapped_value: out_v,
+                    has_physics: false,
+                    input_sequence_id: "",
+                    init_pos: 0.0,
+                    init_vel: 0.0,
+                    dt: 0.0,
+                    step: 0,
+                    phys_input: 0.0,
+                    phys_pos: 0.0,
+                    phys_vel: 0.0,
+                    phys_acc: 0.0,
+                    observed: out_v,
+                    limit: lim,
+                  });
+                }
+                r = r + 1;
+              }
+            }
+            None => {}
+          }
+        }
+      }
+      None => {}
+    }
+    mi = mi + 1;
+  }
+
+  // 5) 物理の上限検査（固定入力列4種 × 初期状態(0,0) × 固定dt × physics_steps）
+  let mut seqs = List.new();
+  seqs.push("step_max");
+  seqs.push("step_min");
+  seqs.push("impulse_max");
+  seqs.push("oscillate_full");
+
+  let mut phi = 0;
+  while phi < s.physics.len() {
+    match s.physics.get(phi) {
+      Some(ph) => {
+        let ipi = find_param(&s, ph.input_param_id.clone());
+        let mut u_min = -1.0;
+        let mut u_max = 1.0;
+        if ipi >= 0 {
+          match s.parameters.get(ipi) {
+            Some(ip) => {
+              u_min = ip.min;
+              u_max = ip.max;
+            }
+            None => {}
+          }
+        }
+        let mut si = 0;
+        while si < seqs.len() {
+          let seq_id = match seqs.get(si) {
+            Some(sq) => sq.clone(),
+            None => "step_max",
+          };
+          let mut pos = 0.0;
+          let mut vel = 0.0;
+          let mut step = 0;
+          let mut violated_this = false;
+          while step < s.physics_steps && !violated_this {
+            let u = physics_seq_input(seq_id.clone(), step, u_min, u_max);
+            let acc = ((0.0 - ph.stiffness) * pos - ph.damping * vel + ph.input_gain * u) / ph.mass;
+            let next_vel = vel + ph.dt * acc;
+            let next_pos = pos + ph.dt * next_vel;
+            if abs_f(acc) > ph.max_acceleration {
+              phys_ok = false;
+              violated_this = true;
+              ces.push(Counterexample {
+                layer: "exhaustive",
+                kind: "physics_acceleration_limit",
+                target_id: ph.id.clone(),
+                detail: "物理の加速度が max_acceleration を超えた",
+                params: List.new(),
+                has_mapping: false,
+                input_name: "",
+                input_value: 0.0,
+                mapped_value: 0.0,
+                has_physics: true,
+                input_sequence_id: seq_id.clone(),
+                init_pos: 0.0,
+                init_vel: 0.0,
+                dt: ph.dt,
+                step: step,
+                phys_input: u,
+                phys_pos: next_pos,
+                phys_vel: next_vel,
+                phys_acc: acc,
+                observed: abs_f(acc),
+                limit: ph.max_acceleration,
+              });
+            } else {
+              if abs_f(next_vel) > ph.max_velocity {
+                phys_ok = false;
+                violated_this = true;
+                ces.push(Counterexample {
+                  layer: "exhaustive",
+                  kind: "physics_velocity_limit",
+                  target_id: ph.id.clone(),
+                  detail: "物理の速度が max_velocity を超えた",
+                  params: List.new(),
+                  has_mapping: false,
+                  input_name: "",
+                  input_value: 0.0,
+                  mapped_value: 0.0,
+                  has_physics: true,
+                  input_sequence_id: seq_id.clone(),
+                  init_pos: 0.0,
+                  init_vel: 0.0,
+                  dt: ph.dt,
+                  step: step,
+                  phys_input: u,
+                  phys_pos: next_pos,
+                  phys_vel: next_vel,
+                  phys_acc: acc,
+                  observed: abs_f(next_vel),
+                  limit: ph.max_velocity,
+                });
+              } else {
+                if abs_f(next_pos) > ph.max_displacement {
+                  phys_ok = false;
+                  violated_this = true;
+                  ces.push(Counterexample {
+                    layer: "exhaustive",
+                    kind: "physics_displacement_limit",
+                    target_id: ph.id.clone(),
+                    detail: "物理の変位が max_displacement を超えた",
+                    params: List.new(),
+                    has_mapping: false,
+                    input_name: "",
+                    input_value: 0.0,
+                    mapped_value: 0.0,
+                    has_physics: true,
+                    input_sequence_id: seq_id.clone(),
+                    init_pos: 0.0,
+                    init_vel: 0.0,
+                    dt: ph.dt,
+                    step: step,
+                    phys_input: u,
+                    phys_pos: next_pos,
+                    phys_vel: next_vel,
+                    phys_acc: acc,
+                    observed: abs_f(next_pos),
+                    limit: ph.max_displacement,
+                  });
+                }
+              }
+            }
+            pos = next_pos;
+            vel = next_vel;
+            step = step + 1;
+          }
+          si = si + 1;
+        }
+      }
+      None => {}
+    }
+    phi = phi + 1;
+  }
+
+  if flags.stretch_ok {
+    checks.push(CheckItem { id: "stretch_ratio", verdict: "verified", reason: "全サンプル点で辺の伸び率が上限以内" });
+  } else {
+    checks.push(CheckItem { id: "stretch_ratio", verdict: "counterexample", reason: "伸び率上限を超えた点がある" });
+  }
+  if flags.order_ok {
+    checks.push(CheckItem { id: "order_invariants", verdict: "verified", reason: "全サンプル点でパーツの重なり順不変条件を維持" });
+  } else {
+    checks.push(CheckItem { id: "order_invariants", verdict: "counterexample", reason: "パーツの重なり順が入れ替わった点がある" });
+  }
+  if mapping_ok {
+    checks.push(CheckItem { id: "input_mapping_range", verdict: "verified", reason: "全サンプル点で入力写像の結果がパラメータ範囲内" });
+  } else {
+    checks.push(CheckItem { id: "input_mapping_range", verdict: "counterexample", reason: "入力写像の結果がパラメータ範囲を超えた点がある" });
+  }
+  if phys_ok {
+    checks.push(CheckItem { id: "physics_limits", verdict: "verified", reason: "規定入力列4種すべてで物理の変位・速度・加速度が上限以内" });
+  } else {
+    checks.push(CheckItem { id: "physics_limits", verdict: "counterexample", reason: "物理の変位・速度・加速度の上限を超えたステップがある" });
+  }
+
+  return Coverage {
+    parameter_points_checked: endpoint_pts + grid_pts + random_pts,
+    endpoint_points: endpoint_pts,
+    grid_points: grid_pts,
+    random_points: random_pts,
+    random_seed: s.random_seed,
+    input_mapping_points_checked: mapping_pts,
+    physics_steps_per_sequence: s.physics_steps,
+  };
+}
+
+// --- 出力 JSON 構築 ---
+
+fn verdict_to_ja(v: String) -> String
+  intent "英語の判定名を日本語3値へ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  if v == "verified" {
+    return "検証済み";
+  }
+  if v == "counterexample" {
+    return "反例あり";
+  }
+  return "未検証";
+}
+
+fn build_check_items_node(b: &mut List<JsonNode>, items: &List<CheckItem>) -> Int
+  intent "CheckItem一覧をJSON配列へ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut arr = empty_ints();
+  let mut i = 0;
+  while i < items.len() {
+    match items.get(i) {
+      Some(c) => {
+        let id_i = b_str(&mut b, c.id.clone());
+        let r_i = b_str(&mut b, c.reason.clone());
+        let v_i = b_str(&mut b, c.verdict.clone());
+        let mut flds = empty_fields();
+        flds.push(JsonField.new("id", id_i));
+        flds.push(JsonField.new("reason", r_i));
+        flds.push(JsonField.new("verdict", v_i));
+        arr.push(b_obj(&mut b, flds));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return b_arr(&mut b, arr);
+}
+
+fn build_counterexamples_node(b: &mut List<JsonNode>, ces: &List<Counterexample>) -> Int
+  intent "反例一覧を再現可能なJSON配列へ変換する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut arr = empty_ints();
+  let mut i = 0;
+  while i < ces.len() {
+    match ces.get(i) {
+      Some(ce) => {
+        let mut flds = empty_fields();
+        flds.push(JsonField.new("detail", b_str(&mut b, ce.detail.clone())));
+        flds.push(JsonField.new("kind", b_str(&mut b, ce.kind.clone())));
+        flds.push(JsonField.new("layer", b_str(&mut b, ce.layer.clone())));
+        flds.push(JsonField.new("target_id", b_str(&mut b, ce.target_id.clone())));
+        if ce.params.len() > 0 {
+          let mut pf = empty_fields();
+          let mut j = 0;
+          while j < ce.params.len() {
+            match ce.params.get(j) {
+              Some(pv) => {
+                pf.push(JsonField.new(pv.id.clone(), b_float(&mut b, pv.val)));
+              }
+              None => {}
+            }
+            j = j + 1;
+          }
+          flds.push(JsonField.new("parameters", b_obj(&mut b, pf)));
+          flds.push(JsonField.new("observed", b_float(&mut b, ce.observed)));
+          flds.push(JsonField.new("limit", b_float(&mut b, ce.limit)));
+        }
+        if ce.has_mapping {
+          flds.push(JsonField.new("input_name", b_str(&mut b, ce.input_name.clone())));
+          flds.push(JsonField.new("input_value", b_float(&mut b, ce.input_value)));
+          flds.push(JsonField.new("mapped_value", b_float(&mut b, ce.mapped_value)));
+          flds.push(JsonField.new("limit", b_float(&mut b, ce.limit)));
+        }
+        if ce.has_physics {
+          let mut init_f = empty_fields();
+          init_f.push(JsonField.new("position", b_float(&mut b, ce.init_pos)));
+          init_f.push(JsonField.new("velocity", b_float(&mut b, ce.init_vel)));
+          let mut obs_f = empty_fields();
+          obs_f.push(JsonField.new("acceleration", b_float(&mut b, ce.phys_acc)));
+          obs_f.push(JsonField.new("input", b_float(&mut b, ce.phys_input)));
+          obs_f.push(JsonField.new("position", b_float(&mut b, ce.phys_pos)));
+          obs_f.push(JsonField.new("velocity", b_float(&mut b, ce.phys_vel)));
+          flds.push(JsonField.new("dt", b_float(&mut b, ce.dt)));
+          flds.push(JsonField.new("initial_state", b_obj(&mut b, init_f)));
+          flds.push(JsonField.new("input_sequence_id", b_str(&mut b, ce.input_sequence_id.clone())));
+          flds.push(JsonField.new("limit", b_float(&mut b, ce.limit)));
+          flds.push(JsonField.new("observed", b_float(&mut b, ce.observed)));
+          flds.push(JsonField.new("state", b_obj(&mut b, obs_f)));
+          flds.push(JsonField.new("step", b_int(&mut b, ce.step)));
+        }
+        arr.push(b_obj(&mut b, flds));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return b_arr(&mut b, arr);
+}
+
+fn unverified_output(reason: String, digest: String) -> EvalOutput
+  intent "入力破損・ダイジェスト不一致・検査未完了時の未検証JSON（終了コード2）を生成する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut b = List.new();
+  let mut unv_list = empty_ints();
+  unv_list.push(b_str(&mut b, reason.clone()));
+  let mut static_f = empty_fields();
+  static_f.push(JsonField.new("checks", b_arr(&mut b, empty_ints())));
+  static_f.push(JsonField.new("verdict", b_str(&mut b, "unverified")));
+  let mut exh_f = empty_fields();
+  exh_f.push(JsonField.new("checks", b_arr(&mut b, empty_ints())));
+  exh_f.push(JsonField.new("verdict", b_str(&mut b, "unverified")));
+  let mut rt_f = empty_fields();
+  rt_f.push(JsonField.new("reason", b_str(&mut b, "段1は描画・実行部を含まないため実行時検査は未検証（段2で実装）")));
+  rt_f.push(JsonField.new("verdict", b_str(&mut b, "unverified")));
+  let mut layers_f = empty_fields();
+  layers_f.push(JsonField.new("exhaustive", b_obj(&mut b, exh_f)));
+  layers_f.push(JsonField.new("runtime", b_obj(&mut b, rt_f)));
+  layers_f.push(JsonField.new("static", b_obj(&mut b, static_f)));
+
+  let mut root_f = empty_fields();
+  root_f.push(JsonField.new("counterexamples", b_arr(&mut b, empty_ints())));
+  root_f.push(JsonField.new("coverage", b_null(&mut b)));
+  root_f.push(JsonField.new("format", b_str(&mut b, "karakuri-check-result")));
+  root_f.push(JsonField.new("has_unverified_scope", b_bool(&mut b, true)));
+  root_f.push(JsonField.new("layers", b_obj(&mut b, layers_f)));
+  root_f.push(JsonField.new("reason", b_str(&mut b, reason)));
+  root_f.push(JsonField.new("spec_digest", b_str(&mut b, digest)));
+  root_f.push(JsonField.new("unverified_scope", b_arr(&mut b, unv_list)));
+  root_f.push(JsonField.new("verdict", b_str(&mut b, "unverified")));
+  root_f.push(JsonField.new("verdict_ja", b_str(&mut b, "未検証")));
+  root_f.push(JsonField.new("version", b_int(&mut b, 1)));
+  let root = b_obj(&mut b, root_f);
+  let val = JsonValue.new(b, root);
+  let text = match json.stringify(&val) {
+    Ok(bytes) => bytes.to_string_utf8().unwrap_or(""),
+    Err(_) => "{\"verdict\":\"unverified\",\"reason\":\"JSON出力に失敗\"}",
+  };
+  return EvalOutput { json: text, code: 2 };
+}
+
+fn evaluate_json(nodes: &List<JsonNode>, root: Int) -> EvalOutput
+  intent "パース済み仕様一覧JSONに対してダイジェスト検証・静的検査・全域検査を実行する"
+  requires none
+  ensures none
+  effects none
+{
+  if !is_object(&nodes, root) {
+    return unverified_output("トップレベルが JSON オブジェクトでない", "");
+  }
+  let mut fmt = "";
+  match as_str(&nodes, find_field(&nodes, root, "format")) {
+    Some(s) => {
+      fmt = s;
+    }
+    None => {
+      return unverified_output("format 欄が欠落または文字列でない", "");
+    }
+  }
+  if fmt != "karakuri-spec" {
+    return unverified_output(cat("非対応の形式: ", fmt), "");
+  }
+  let mut ver = 0;
+  match as_int(&nodes, find_field(&nodes, root, "version")) {
+    Some(v) => {
+      ver = v;
+    }
+    None => {
+      return unverified_output("version 欄が欠落または整数でない", "");
+    }
+  }
+  if ver != 1 {
+    return unverified_output("非対応の karakuri-spec 版番号", "");
+  }
+  let mut digest = "";
+  match as_str(&nodes, find_field(&nodes, root, "digest")) {
+    Some(s) => {
+      digest = s;
+    }
+    None => {
+      return unverified_output("ダイジェスト不一致: digest 欄が欠落または文字列でない", "");
+    }
+  }
+  if !is_hex64(&digest) {
+    return unverified_output("ダイジェスト不一致: digest が64文字小文字16進でない", digest);
+  }
+  let spec_idx = find_field(&nodes, root, "spec");
+  if !is_object(&nodes, spec_idx) {
+    return unverified_output("spec 欄が欠落またはオブジェクトでない", digest);
+  }
+
+  // ダイジェスト照合
+  match compute_envelope_digest(fmt, ver, &nodes, spec_idx) {
+    Ok(calc) => {
+      if calc != digest {
+        return unverified_output("ダイジェスト不一致", digest);
+      }
+    }
+    Err(e) => {
+      return unverified_output(cat("ダイジェスト計算に失敗: ", e), digest);
+    }
+  }
+
+  // spec デコード
+  match parse_spec(&nodes, spec_idx) {
+    Ok(spec) => {
+      return evaluate_parsed_spec(spec, digest);
+    }
+    Err(e) => {
+      return unverified_output(cat("仕様構造が壊れている: ", e), digest);
+    }
+  }
+  return unverified_output("検査を完了できなかった", "");
+}
+
+fn evaluate_parsed_spec(spec: PSpec, digest: String) -> EvalOutput
+  intent "デコード済み PSpec に対して静的検査・全域検査を実行し結果 JSON を組み立てる"
+  requires none
+  ensures none
+  effects none
+{
+
+  let mut static_checks = List.new();
+  let mut exh_checks = List.new();
+  let mut ces = List.new();
+
+  let static_ok = run_static_checks(&spec, &mut static_checks, &mut ces);
+  let mut cov = Coverage {
+    parameter_points_checked: 0,
+    endpoint_points: 0,
+    grid_points: 0,
+    random_points: 0,
+    random_seed: spec.random_seed,
+    input_mapping_points_checked: 0,
+    physics_steps_per_sequence: spec.physics_steps,
+  };
+  let mut exh_verdict = "unverified";
+  if static_ok {
+    cov = run_exhaustive_checks(&spec, &mut exh_checks, &mut ces);
+    if ces.len() == 0 {
+      exh_verdict = "verified";
+    } else {
+      exh_verdict = "counterexample";
+    }
+  } else {
+    exh_checks.push(CheckItem { id: "exhaustive_skipped", verdict: "unverified", reason: "静的検査に違反があるため全域検査を省略した" });
+  }
+
+  let static_verdict = match static_ok {
+    true => "verified",
+    false => "counterexample",
+  };
+  let overall_verdict = match ces.len() == 0 {
+    true => "verified",
+    false => "counterexample",
+  };
+  let exit_code = match ces.len() == 0 {
+    true => 0,
+    false => 1,
+  };
+
+  // 結果 JSON の組み立て
+  let mut b = List.new();
+  let mut unv_scopes = empty_ints();
+  unv_scopes.push(b_str(&mut b, "未検証の範囲あり: 全域検査は有限のサンプル点（端点・格子点・固定乱数種）のみで連続領域の全点は未検証"));
+  unv_scopes.push(b_str(&mut b, "未検証の範囲あり: 段1は描画・実行部を含まないため実行時検査（段2バックエンド境界）は未検証"));
+  if !static_ok {
+    unv_scopes.push(b_str(&mut b, "未検証の範囲あり: 静的検査の違反により全域検査は未実施"));
+  }
+
+  // parameter_ranges
+  let mut pranges = empty_ints();
+  let mut pi = 0;
+  while pi < spec.parameters.len() {
+    match spec.parameters.get(pi) {
+      Some(p) => {
+        let mut pf = empty_fields();
+        pf.push(JsonField.new("id", b_str(&mut b, p.id.clone())));
+        pf.push(JsonField.new("max", b_float(&mut b, p.max)));
+        pf.push(JsonField.new("min", b_float(&mut b, p.min)));
+        pf.push(JsonField.new("unit", b_str(&mut b, p.unit.clone())));
+        pranges.push(b_obj(&mut b, pf));
+      }
+      None => {}
+    }
+    pi = pi + 1;
+  }
+
+  let mut pseqs = empty_ints();
+  pseqs.push(b_str(&mut b, "step_max"));
+  pseqs.push(b_str(&mut b, "step_min"));
+  pseqs.push(b_str(&mut b, "impulse_max"));
+  pseqs.push(b_str(&mut b, "oscillate_full"));
+
+  let mut cov_f = empty_fields();
+  cov_f.push(JsonField.new("endpoint_points", b_int(&mut b, cov.endpoint_points)));
+  cov_f.push(JsonField.new("grid_points", b_int(&mut b, cov.grid_points)));
+  cov_f.push(JsonField.new("input_mapping_points_checked", b_int(&mut b, cov.input_mapping_points_checked)));
+  cov_f.push(JsonField.new("parameter_points_checked", b_int(&mut b, cov.parameter_points_checked)));
+  cov_f.push(JsonField.new("parameter_ranges", b_arr(&mut b, pranges)));
+  cov_f.push(JsonField.new("physics_sequences_checked", b_arr(&mut b, pseqs)));
+  cov_f.push(JsonField.new("physics_steps_per_sequence", b_int(&mut b, cov.physics_steps_per_sequence)));
+  cov_f.push(JsonField.new("random_points", b_int(&mut b, cov.random_points)));
+  cov_f.push(JsonField.new("random_seed", b_int(&mut b, cov.random_seed)));
+
+  let mut static_f = empty_fields();
+  static_f.push(JsonField.new("checks", build_check_items_node(&mut b, &static_checks)));
+  static_f.push(JsonField.new("verdict", b_str(&mut b, static_verdict)));
+
+  let mut exh_f = empty_fields();
+  exh_f.push(JsonField.new("checks", build_check_items_node(&mut b, &exh_checks)));
+  exh_f.push(JsonField.new("verdict", b_str(&mut b, exh_verdict)));
+
+  let mut rt_f = empty_fields();
+  rt_f.push(JsonField.new("reason", b_str(&mut b, "段1は描画・実行部を含まないため実行時検査は未検証（段2で実装）")));
+  rt_f.push(JsonField.new("verdict", b_str(&mut b, "unverified")));
+
+  let mut layers_f = empty_fields();
+  layers_f.push(JsonField.new("exhaustive", b_obj(&mut b, exh_f)));
+  layers_f.push(JsonField.new("runtime", b_obj(&mut b, rt_f)));
+  layers_f.push(JsonField.new("static", b_obj(&mut b, static_f)));
+
+  let reason_str = match ces.len() == 0 {
+    true => "静的検査・全域検査で反例なし（未検証の範囲あり）",
+    false => "静的検査または全域検査で反例を検出した",
+  };
+
+  let mut root_f = empty_fields();
+  root_f.push(JsonField.new("counterexamples", build_counterexamples_node(&mut b, &ces)));
+  root_f.push(JsonField.new("coverage", b_obj(&mut b, cov_f)));
+  root_f.push(JsonField.new("format", b_str(&mut b, "karakuri-check-result")));
+  root_f.push(JsonField.new("has_unverified_scope", b_bool(&mut b, true)));
+  root_f.push(JsonField.new("layers", b_obj(&mut b, layers_f)));
+  root_f.push(JsonField.new("reason", b_str(&mut b, reason_str)));
+  root_f.push(JsonField.new("spec_digest", b_str(&mut b, digest)));
+  root_f.push(JsonField.new("spec_name", b_str(&mut b, spec.name)));
+  root_f.push(JsonField.new("unverified_scope", b_arr(&mut b, unv_scopes)));
+  root_f.push(JsonField.new("verdict", b_str(&mut b, overall_verdict.clone())));
+  root_f.push(JsonField.new("verdict_ja", b_str(&mut b, verdict_to_ja(overall_verdict))));
+  root_f.push(JsonField.new("version", b_int(&mut b, 1)));
+  let out_root = b_obj(&mut b, root_f);
+  let out_val = JsonValue.new(b, out_root);
+  match json.stringify(&out_val) {
+    Ok(bytes) => {
+      return EvalOutput { json: bytes.to_string_utf8().unwrap_or(""), code: exit_code };
+    }
+    Err(_) => {
+      return unverified_output("結果JSONのシリアライズに失敗した", "");
+    }
+  }
+  return unverified_output("結果JSONのシリアライズに失敗した", "");
+}
+
+pub fn main() -> Int
+  intent "仕様一覧 JSON ファイルを検査し、結果 JSON を標準出力へ出して終了コード（0/1/2）を返す"
+  requires none
+  ensures none
+  effects console, env, fs.read, process
+{
+  let args = env.args();
+  if args.len() != 1 {
+    let out = unverified_output("使い方: checker <仕様一覧JSON>", "");
+    console.log(&out.json);
+    process.exit(out.code);
+    return out.code;
+  }
+  let mut path = "";
+  match args.get(0) {
+    Some(a) => {
+      path = a.clone();
+    }
+    None => {}
+  }
+  match fs.read(&Path.new(&path)) {
+    Ok(text) => {
+      match json.parse(&text.as_bytes()) {
+        Ok(value) => {
+          let nodes = value.nodes();
+          let out = evaluate_json(&nodes, value.root());
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+        Err(_) => {
+          let out = unverified_output(cat("JSONとして読めない: ", path), "");
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+      }
+    }
+    Err(_) => {
+      let out = unverified_output(cat("仕様ファイルを読めない: ", path), "");
+      console.log(&out.json);
+      process.exit(out.code);
+      return out.code;
+    }
+  }
+  return 2;
+}

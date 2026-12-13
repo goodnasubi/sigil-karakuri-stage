@@ -1,0 +1,19 @@
+name: Gate
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  checker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: goodnasubi/sigil
+          ref: 7a3944f3dc1f9923d8d2c6f797c4e048c42693e6
+          path: compiler
+          persist-credentials: false
+      - run: cargo build --locked --manifest-path compiler/Cargo.toml
+      - run: PATH="$PWD/compiler/target/debug:$PATH" sh test.sh

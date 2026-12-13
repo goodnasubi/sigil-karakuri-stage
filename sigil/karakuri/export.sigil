@@ -1,0 +1,75 @@
+module karakuri.export
+  targets server
+  trust none
+
+// Karakuri 段1: Sigil 仕様モジュールから決定的な仕様一覧 JSON（SHA-256 ダイジェスト付き）を書き出す。
+// 生成した JSON を手で直さず、正本の Sigil モジュールから再生成する（ADR 0001 決定 1）。
+
+use karakuri.sample_spec.build_broken_variant;
+use karakuri.sample_spec.build_sample_spec;
+use karakuri.types.cat;
+use karakuri.types.export_spec_json;
+
+pub fn main() -> Int
+  intent "見本仕様（または指定テストバリアント）を仕様一覧JSONとして標準出力へ書き出す"
+  requires none
+  ensures none
+  effects console, env, process
+{
+  let args = env.args();
+  let mut variant = "valid";
+  if args.len() == 2 {
+    let mut flag = "";
+    let mut val = "";
+    match args.get(0) {
+      Some(a) => {
+        flag = a.clone();
+      }
+      None => {}
+    }
+    match args.get(1) {
+      Some(v) => {
+        val = v.clone();
+      }
+      None => {}
+    }
+    if flag != "--variant" {
+      console.err(&cat("未知の引数: ", flag));
+      process.exit(2);
+      return 2;
+    }
+    variant = val;
+  } else {
+    if args.len() != 0 {
+      console.err(&"使い方: export [--variant <バリアント名>]");
+      process.exit(2);
+      return 2;
+    }
+  }
+  let spec_opt = match variant == "valid" {
+    true => Some(build_sample_spec()),
+    false => build_broken_variant(variant.clone()),
+  };
+  match spec_opt {
+    Some(spec) => {
+      match export_spec_json(&spec) {
+        Ok(json_text) => {
+          console.log(&json_text);
+          process.exit(0);
+          return 0;
+        }
+        Err(e) => {
+          console.err(&cat("書き出し失敗: ", e));
+          process.exit(2);
+          return 2;
+        }
+      }
+    }
+    None => {
+      console.err(&cat("未知のバリアント: ", variant));
+      process.exit(2);
+      return 2;
+    }
+  }
+  return 0;
+}
