@@ -60,6 +60,10 @@ node browser/run_conformance.mjs <spec.json> --checker <チェッカ> --referenc
 - 再生した値を合成し（`composeParams`）、バックエンドの `set_params` に渡した `frame` が、同じ値を参照実装の `--params` に渡した `frame` と一致することも見る（先頭・先頭キー付近・周期の境目・周期 2 倍の頭・最後）。
 - 意図的破壊（`browser/test_conformance.mjs`）: 許容誤差の超過・NaN/Infinity・ループの剰余の誤り・1 ステップのずれ・保持の誤り・値やトラックの欠け・ID・版・`spec_digest` の食い違い・余分な欄は不合格。
 
+## 6b. 入力適用の適合（段 3-3）
+
+`runInputConformance`（`browser/run_conformance.mjs`）は、前段ゲート通過後、入力名ごとの固定の数値列（入力範囲の 33 点等分・キー点と中点）と、駆動先が重ならない入力の同時指定を、参照実装（`--input-trace`）と入力適用層（`inputTrace`）で比べる（`compareInputTrace`。許容誤差は `tolerances.parameter_value` だけ。形式・版・`spec_digest`・入力名・写像 ID・`param_id`・`step_count`・値の個数・欄の集合は完全一致）。適用した値は `composeParams` と `set_params` を通し、`frame` が参照実装の `--params` の `frame` と一致することも見る。意図的破壊（許容誤差超過・NaN/Infinity・1 ステップのずれ・写像・駆動先の取り違え・欠け・余分な欄・ダイジェスト食い違い）は `browser/test_input.mjs` で不合格を確認する。
+
 ## 3. 意図的破壊ケース（`browser/test_conformance.mjs`）
 
 - 許容誤差の境界: 全頂点座標・全要素について、上限の半分ずれは合格、2 倍ずれは不合格。二進で正確な数による「上限ちょうどは合格・超えれば不合格」。`draw_order` の超過。

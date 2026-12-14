@@ -185,7 +185,7 @@ Violation = {
 
 ## 6. 範囲外（本段で扱わない）
 
-口パク・顔追従入力（3-3 以降）、プレビューへの物理の統合（3-4）、moc3 等の取り込み・書き出し。
+口パク・顔追従の入力源アダプタ（カメラ・音声。3-3 は入力写像の適用層まで）、プレビューへの物理の統合（3-4）、moc3 等の取り込み・書き出し。
 
 （段 2-4 の適合試験は [conformance.md](conformance.md)、段 2-5 の WebGL2 レンダラとプレビューは [preview.md](preview.md)。`canonicalSpecJson` は素材ハッシュを差し替えた仕様の再署名用の補助で、境界の呼び出しではない。）
 
@@ -195,4 +195,8 @@ Violation = {
 
 - `expressionValues` / `motionValues` / `composeParams`（既定値 < 表情 < 入力 < モーションの上書き。物理の駆動先は出さない）は純関数で、内部状態を持たない。
 - 再生側の取り違え（範囲外・NaN・未知の ID・物理の駆動先）は、`set_params` が原子的に拒否し、状態を変えず、拒否ログに残す（既存の規則のまま。二重防御）。
-- 入力写像（顔追従・口パクの入力）の評価は 3-3。`composeParams` の `inputs` は、写像を通したあとのパラメータ値を受け取るだけ。
+- 入力写像（顔追従・口パクの入力）の評価は 3-3 の層（`browser/karakuri-input.mjs`。外部依存なしの ES module）が行う。`composeParams` の `inputs` は、`applyInputs` が写した値を受け取る。
+
+## 段 3-3: 入力適用も境界の外側
+
+入力適用（`applyInputs` / `createInputLayer` / `inputTrace`）は境界に呼び出しを足さない。拒否（未知・非有限・範囲外・同じ駆動先の重複）は原子的で、拒否ログに残り、`set_params` へは何も渡らない。`load` は、入力写像の駆動先が物理の駆動先のとき `InvalidSpec` で拒否する。この層のソースは `fetch`・`XMLHttpRequest`・`WebSocket`・`sendBeacon`・`MediaRecorder`・`getUserMedia`・`toDataURL`・`toBlob`・外部 URL を含まず、静的な試験（`browser/test_input.mjs`）で固定している。

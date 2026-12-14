@@ -601,6 +601,10 @@ function checkInternal(s) {
       return bad(p.id, `区間 [-max_displacement, max_displacement] が駆動先 ${tp.id} の宣言範囲 [min, max] の部分集合でない: ${p.id}`);
     }
   }
+  // 入力写像（段 3-3。チェッカの静的検査 input_mapping_targets と同じ規則）: 駆動先が物理の駆動先でないこと
+  for (const m of s.input_mappings) {
+    if (drivenBy.has(m.target_param_id)) return bad(m.id, `入力写像が物理の駆動先のパラメータを駆動している: ${m.id} -> ${m.target_param_id}`);
+  }
   // 表情・モーション（ADR 0003 決定 2。チェッカの静的検査 expressions・motions と同じ規則。再生は境界の外側が set_params に渡す）
   for (const e of s.expressions) {
     if (e.id === '') return bad('spec.expressions', '表情の ID が空');

@@ -129,6 +129,20 @@ struct RPhysics {
   max_acceleration: Float,
 }
 
+struct RMapKey {
+  input: Float,
+  value: Float,
+}
+
+struct RInputMapping {
+  id: String,
+  input_name: String,
+  input_min: Float,
+  input_max: Float,
+  target_param_id: String,
+  keys: List<RMapKey>,
+}
+
 struct RExprValue {
   param_id: String,
   value: Float,
@@ -183,6 +197,7 @@ struct RSpec {
   physics: List<RPhysics>,
   expressions: List<RExpression>,
   motions: List<RMotion>,
+  input_mappings: List<RInputMapping>,
   conformance: RConformance,
 }
 
@@ -986,6 +1001,57 @@ fn parse_spec_v2(nodes: &List<JsonNode>, spec_idx: Int) -> Result<RSpec, String>
     }
   }
 
+  // input_mappings（段 3-3 入力適用）
+  let mut input_mappings = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "input_mappings")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("input_mappings 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let iname = req_str(&nodes, item, "input_name")?;
+            let imin = req_float(&nodes, item, "input_min")?;
+            let imax = req_float(&nodes, item, "input_max")?;
+            let tpid = req_str(&nodes, item, "target_param_id")?;
+            let mut keys = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "keys")) {
+              Some(karr) => {
+                let mut j = 0;
+                while j < karr.len() {
+                  match karr.get(j) {
+                    Some(ki) => {
+                      if !is_object(&nodes, ki) {
+                        return Err("input_mappings.keys 要素がオブジェクトでない");
+                      }
+                      let kin = req_float(&nodes, ki, "input")?;
+                      let kv = req_float(&nodes, ki, "value")?;
+                      keys.push(RMapKey { input: kin, value: kv });
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("input_mappings.keys が配列でない");
+              }
+            }
+            input_mappings.push(RInputMapping { id: id, input_name: iname, input_min: imin, input_max: imax, target_param_id: tpid, keys: keys });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("input_mappings が配列でない");
+    }
+  }
+
   // expressions（v3）
   let mut expressions = List.new();
   match as_array(&nodes, find_field(&nodes, spec_idx, "expressions")) {
@@ -1174,6 +1240,7 @@ fn parse_spec_v2(nodes: &List<JsonNode>, spec_idx: Int) -> Result<RSpec, String>
     physics_dts: physics_dts,
     physics: physics_full,
     expressions: expressions,
+    input_mappings: input_mappings,
     motions: motions,
     conformance: conf,
   });
@@ -2910,6 +2977,261 @@ fn run_motion(s: &RSpec, digest: String, id: String, steps: Int) -> RefOutput
   return error_output("UsageError", "", cat("未知のモーション ID: ", id), 2);
 }
 
+fn eval_input_mapping(m: &RInputMapping, x: Float) -> Float
+  intent "入力写像の区分線形補間を評価する（キー範囲外は端のキーの値を保つ。チェッカの eval_mapping と同じ式・演算順）"
+  requires none
+  ensures none
+  effects none
+{
+  let n = m.keys.len();
+  if n == 0 {
+    return 0.0;
+  }
+  let mut first = RMapKey { input: 0.0, value: 0.0 };
+  let mut last = RMapKey { input: 0.0, value: 0.0 };
+  match m.keys.get(0) {
+    Some(k) => {
+      first = RMapKey { input: k.input, value: k.value };
+    }
+    None => {}
+  }
+  match m.keys.get(n - 1) {
+    Some(k) => {
+      last = RMapKey { input: k.input, value: k.value };
+    }
+    None => {}
+  }
+  if x <= first.input {
+    return first.value;
+  }
+  if x >= last.input {
+    return last.value;
+  }
+  let mut i = 0;
+  while i + 1 < n {
+    match m.keys.get(i) {
+      Some(k0) => {
+        match m.keys.get(i + 1) {
+          Some(k1) => {
+            if x >= k0.input && x <= k1.input {
+              let t = seg_t(x, k0.input, k1.input);
+              return lerp(k0.value, k1.value, t);
+            }
+          }
+          None => {}
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return last.value;
+}
+
+fn run_input_trace(s: &RSpec, digest: String, text: String) -> RefOutput
+  intent "入力名ごとの数値列（ステップ揃え）を input_mappings で写した値の列を出力する。範囲外・未知の入力名・非有限・長さ不一致・同じ駆動先への重複は部分適用せず拒否（終了コード 1）"
+  requires none
+  ensures none
+  effects none
+{
+  match json.parse(&text.as_bytes()) {
+    Err(_) => {
+      return error_output("InputRejected", "", "入力列 JSON として読めない", 2);
+    }
+    Ok(pval) => {
+      let pn = pval.nodes();
+      let pr = pval.root();
+      if !is_object(&pn, pr) {
+        return error_output("InputRejected", "", "入力列のトップレベルがオブジェクトでない", 2);
+      }
+      let mut names = List.new();
+      let mut series = List.new();
+      let mut n_steps = -1;
+      match pn.get(pr) {
+        Some(node) => {
+          match node {
+            JsonNode.Object(fields) => {
+              let mut i = 0;
+              while i < fields.len() {
+                match fields.get(i) {
+                  Some(f) => {
+                    let nm = f.name();
+                    match as_array(&pn, find_field(&pn, pr, nm.clone())) {
+                      Some(arr) => {
+                        let mut vs = List.new();
+                        let mut j = 0;
+                        while j < arr.len() {
+                          match arr.get(j) {
+                            Some(vi) => {
+                              match as_float(&pn, vi) {
+                                Some(v) => {
+                                  vs.push(v);
+                                }
+                                None => {
+                                  return error_output("InputRejected", "", cat("入力値が有限な数値でない: ", nm), 1);
+                                }
+                              }
+                            }
+                            None => {}
+                          }
+                          j = j + 1;
+                        }
+                        if n_steps >= 0 && vs.len() != n_steps {
+                          return error_output("InputRejected", "", "入力列の長さが入力名の間で一致しない", 1);
+                        }
+                        n_steps = vs.len();
+                        names.push(nm);
+                        series.push(vs);
+                      }
+                      None => {
+                        return error_output("InputRejected", "", cat("入力列が配列でない: ", nm), 1);
+                      }
+                    }
+                  }
+                  None => {}
+                }
+                i = i + 1;
+              }
+            }
+            _ => {}
+          }
+        }
+        None => {}
+      }
+      if n_steps < 1 {
+        return error_output("InputRejected", "", "入力列が空（1 ステップ以上が必要）", 1);
+      }
+      // 未知の入力名・範囲外は全体を拒否（部分適用しない）
+      let mut ni = 0;
+      while ni < names.len() {
+        let mut nm = "";
+        match names.get(ni) {
+          Some(x) => {
+            nm = x.clone();
+          }
+          None => {}
+        }
+        let mut known = false;
+        let mut mi = 0;
+        while mi < s.input_mappings.len() {
+          match s.input_mappings.get(mi) {
+            Some(m) => {
+              if m.input_name == nm {
+                known = true;
+                match series.get(ni) {
+                  Some(vs) => {
+                    let mut k = 0;
+                    while k < vs.len() {
+                      match vs.get(k) {
+                        Some(v) => {
+                          if v < m.input_min || v > m.input_max {
+                            return error_output("InputRejected", "", cat("入力値が入力範囲外: ", nm), 1);
+                          }
+                        }
+                        None => {}
+                      }
+                      k = k + 1;
+                    }
+                  }
+                  None => {}
+                }
+              }
+            }
+            None => {}
+          }
+          mi = mi + 1;
+        }
+        if !known {
+          return error_output("InputRejected", "", cat("未知の入力名: ", nm), 1);
+        }
+        ni = ni + 1;
+      }
+      // 同じ駆動先に 2 つの入力が写ると拒否
+      let mut seen_targets = List.new();
+      let mut mj = 0;
+      while mj < s.input_mappings.len() {
+        match s.input_mappings.get(mj) {
+          Some(m) => {
+            if contains_str(&names, m.input_name.clone()) {
+              if contains_str(&seen_targets, m.target_param_id.clone()) {
+                return error_output("InputRejected", "", cat("同じ駆動先に複数の入力が写る: ", m.target_param_id.clone()), 1);
+              }
+              seen_targets.push(m.target_param_id.clone());
+            }
+          }
+          None => {}
+        }
+        mj = mj + 1;
+      }
+      let mut b = List.new();
+      let mut maps_arr = empty_ints();
+      let mut mk = 0;
+      while mk < s.input_mappings.len() {
+        match s.input_mappings.get(mk) {
+          Some(m) => {
+            let mut si = -1;
+            let mut q = 0;
+            while q < names.len() {
+              match names.get(q) {
+                Some(x) => {
+                  if x == m.input_name {
+                    si = q;
+                  }
+                }
+                None => {}
+              }
+              q = q + 1;
+            }
+            if si >= 0 {
+              let mut vals = empty_ints();
+              match series.get(si) {
+                Some(vs) => {
+                  let mut k = 0;
+                  while k < vs.len() {
+                    match vs.get(k) {
+                      Some(v) => {
+                        vals.push(b_float(&mut b, eval_input_mapping(&m, v)));
+                      }
+                      None => {}
+                    }
+                    k = k + 1;
+                  }
+                }
+                None => {}
+              }
+              let mut f = empty_fields();
+              f.push(JsonField.new("input_name", b_str(&mut b, m.input_name.clone())));
+              f.push(JsonField.new("mapping_id", b_str(&mut b, m.id.clone())));
+              f.push(JsonField.new("param_id", b_str(&mut b, m.target_param_id.clone())));
+              f.push(JsonField.new("values", b_arr(&mut b, vals)));
+              maps_arr.push(b_obj(&mut b, f));
+            }
+          }
+          None => {}
+        }
+        mk = mk + 1;
+      }
+      let mut root_f = empty_fields();
+      root_f.push(JsonField.new("format", b_str(&mut b, "karakuri-input-trace")));
+      root_f.push(JsonField.new("mappings", b_arr(&mut b, maps_arr)));
+      root_f.push(JsonField.new("spec_digest", b_str(&mut b, digest)));
+      root_f.push(JsonField.new("step_count", b_int(&mut b, n_steps)));
+      root_f.push(JsonField.new("version", b_int(&mut b, 1)));
+      let root = b_obj(&mut b, root_f);
+      let val = JsonValue.new(b, root);
+      match json.stringify(&val) {
+        Ok(bytes) => {
+          return RefOutput { json: bytes.to_string_utf8().unwrap_or(""), code: 0 };
+        }
+        Err(_) => {
+          return error_output("InvalidSpec", "", "入力適用の出力のシリアライズに失敗した", 2);
+        }
+      }
+    }
+  }
+  return error_output("InputRejected", "", "入力適用を完了できなかった", 2);
+}
+
 fn run_reference(nodes: &List<JsonNode>, root: Int, has_params: Bool, params_text: String, step_count: Int, trace_steps: Int, seq_id: String, play_kind: String, play_id: String, play_steps: Int) -> RefOutput
   intent "パース済み karakuri-spec v3 JSON を検証し参照実装フレーム評価を実行する"
   requires none
@@ -2980,6 +3302,9 @@ fn run_reference(nodes: &List<JsonNode>, root: Int, has_params: Bool, params_tex
           if play_kind == "motion" {
             return run_motion(&spec, digest, play_id, play_steps);
           }
+          if play_kind == "input" {
+            return run_input_trace(&spec, digest, params_text);
+          }
           if trace_steps >= 0 {
             return run_physics_trace(&spec, digest, trace_steps, seq_id);
           }
@@ -3035,7 +3360,7 @@ pub fn main() -> Int
 {
   let args = env.args();
   if args.len() < 1 {
-    let out = error_output("UsageError", "", "使い方: reference <仕様一覧JSON> [--params <パラメータJSON>] [--step-count <非負整数>] | reference <仕様一覧JSON> --steps <正の整数> [--sequence step_max|step_min|impulse_max|oscillate_full|ramp] | reference <仕様一覧JSON> --expression <ID> | reference <仕様一覧JSON> --motion <ID> --motion-steps <正の整数>", 2);
+    let out = error_output("UsageError", "", "使い方: reference <仕様一覧JSON> [--params <パラメータJSON>] [--step-count <非負整数>] | reference <仕様一覧JSON> --steps <正の整数> [--sequence step_max|step_min|impulse_max|oscillate_full|ramp] | reference <仕様一覧JSON> --expression <ID> | reference <仕様一覧JSON> --motion <ID> --motion-steps <正の整数> | reference <仕様一覧JSON> --input-trace <入力列JSON>", 2);
     console.log(&out.json);
     process.exit(out.code);
     return out.code;
@@ -3171,7 +3496,7 @@ pub fn main() -> Int
             }
             idx = idx + 2;
           } else {
-            if flag == "--expression" || flag == "--motion" {
+            if flag == "--expression" || flag == "--motion" || flag == "--input-trace" {
               if idx + 1 >= args.len() || play_kind != "" {
                 let out = error_output("UsageError", "", "--expression・--motion は ID を 1 つだけ指定する", 2);
                 console.log(&out.json);
@@ -3187,6 +3512,10 @@ pub fn main() -> Int
               play_kind = "expression";
               if flag == "--motion" {
                 play_kind = "motion";
+              }
+              if flag == "--input-trace" {
+                play_kind = "input";
+                params_path = play_id.clone();
               }
               idx = idx + 2;
             } else {
@@ -3239,7 +3568,7 @@ pub fn main() -> Int
     if has_params || seen_step_count || trace_steps >= 0 || seq_id != "" {
       bad = true;
     }
-    if play_kind == "expression" && play_steps >= 0 {
+    if (play_kind == "expression" || play_kind == "input") && play_steps >= 0 {
       bad = true;
     }
     if play_kind == "motion" && play_steps < 1 {
@@ -3278,7 +3607,7 @@ pub fn main() -> Int
   }
 
   let mut params_text = "";
-  if has_params {
+  if has_params || play_kind == "input" {
     match fs.read(&Path.new(&params_path)) {
       Ok(t) => {
         params_text = t;

@@ -86,6 +86,15 @@ v1 の形式をそのまま継承する。
 - `target_param_id`: `String`（`parameters` に存在すること）
 - `keys`: `Array<{"input": Float, "value": Float}>`（2 点以上、`input` が狭義単調増加で `[input_min, input_max]` を覆うこと）
 
+#### 入力の適用（段 3-3。ADR 0003 決定 3・4）
+
+入力写像は、入力名（例: `mouth_open_level` = 口の開き度 `[0, 1]`、`pointer_x`・`pointer_y` = 画面上のマウス位置を `[-1, 1]` に正規化した値、`camera_head_x` = トラッカーが出した数値）を駆動先パラメータの値へ、`keys` の区分線形補間で写す。入力源（マイク・カメラ・マウスのアダプタ）は本仕様の範囲外で、層が受け取るのは**有限な数値だけ**（音声・映像のバイト列は受け取らない）。
+
+- 適用は境界の外側の層（`browser/karakuri-input.mjs`）が行い、結果を呼び出し側が `set_params` に渡す。境界の 4 呼び出しと版（v3）は変えない。
+- **拒否は原子的**: 未知の入力名・非有限・数値でない値・`[input_min, input_max]` 外・同じ駆動先へ写る入力の同時指定（`target_conflict`）が 1 つでもあれば、どの値も適用せず、違反を全件列挙して返し、拒否ログ（最大 1024 件）に残す。
+- **静的検査**: 入力写像の駆動先が物理の駆動先なら、チェッカは `input_mapping_targets` の反例（`input_mapping_physics_driven`）を返し、ブラウザの `load` は `InvalidSpec` で拒否する（物理の駆動先は他のどの駆動とも排他）。キーが入力範囲を覆わない写像は既存の `input_mapping_range`（`mapping_uncovered_range` / `mapping_out_of_range`）で反例になる。
+- 優先順位（既定値 < 表情 < 入力写像 < モーション）は §3.7a のとおり。
+
 ### 3.4 `meshes[]`
 
 - `id`: `String`（空不可、一意）
@@ -227,6 +236,8 @@ v1 の形式をそのまま継承する。
 ## 5. Sigil 参照実装（`sigil/karakuri/reference.sigil`）の出力形式
 
 段 3-1 追補: `--steps N [--sequence step_max|step_min|impulse_max|oscillate_full|ramp]`（既定 `step_max`）を付けると、`FrameDrawList` ではなく**積分記録**を出す。出力は `{"format":"karakuri-physics-trace","physics":[{"id":…,"steps":[{"acc","input","pos","step","vel"}…]}…],"saturations":[{"limit","physics_id","step"}…],"sequence":…,"spec_digest":…,"step_count":N,"version":1}`。入力列は 4 規定列と `ramp`（`u_min + (u_max - u_min) * ((step % 100) / 99)`）。`--steps` は `--params`・`--step-count`（値が 0 でも）と併用できず、`--steps`・`--sequence` の重複指定も不可、`--sequence` は `--steps` が必要・未知の列は使い方の誤りで終了コード 2。不正な物理（駆動先重複・入力==駆動先・変位の範囲外など）は `InvalidSpec`（2）、積分が非有限になったら `NonFiniteState`（1）で、積分記録は出さない。
+
+段 3-3 追補: `--input-trace <ファイル>` は入力適用の値を出す（`FrameDrawList` は出さない）。ファイルは `{"<入力名>": [数値…]}`（入力名ごとの、ステップをそろえた配列）。出力: `{"format":"karakuri-input-trace","mappings":[{"input_name","mapping_id","param_id","values":[…]}…],"spec_digest":…,"step_count":N,"version":1}`。未知の入力名・範囲外・非有限・配列でない値・長さの不一致・空・同じ駆動先への複数入力は `InputRejected`（終了コード 1、値は出さない）。壊れた JSON・ファイルを読めない・他のモード（`--params`・`--step-count`・`--steps`・`--sequence`・`--expression`・`--motion`）との併用・重複指定は終了コード 2。
 
 段 3-2 追補: `--expression <ID>` は表情の値、`--motion <ID> --motion-steps <N>` はモーションの `n = 0 .. N-1` の値を出す（`FrameDrawList` は出さない）。表情: `{"expression_id":…,"format":"karakuri-expression","spec_digest":…,"values":[{"param_id","value"}…],"version":1}`。モーション: `{"format":"karakuri-motion-trace","motion_id":…,"spec_digest":…,"step_count":N,"tracks":[{"param_id","values":[…]}…],"version":1}`。2 つのモードは互いに、また `--params`・`--step-count`・`--steps`・`--sequence` と併用できず、重複指定・未知の ID・`--motion-steps` が 1 未満・`--motion` なしの `--motion-steps` は使い方の誤り（終了コード 2）。表情・モーションの宣言が規則（§3.7a）に反する仕様は `InvalidSpec`（2）で、値は出さない。
 
