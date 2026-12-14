@@ -606,7 +606,7 @@ function checkInternal(s) {
     if (e.id === '') return bad('spec.expressions', '表情の ID が空');
     for (let i = 0; i < e.values.length; i++) {
       const v = e.values[i];
-      if (i > 0 && !(e.values[i - 1].param_id < v.param_id)) return bad(e.id, `表情の param_id が昇順でない、または重複している: ${e.id} / ${v.param_id}`);
+      if (i > 0 && !(compareUtf8(e.values[i - 1].param_id, v.param_id) < 0)) return bad(e.id, `表情の param_id が昇順でない、または重複している: ${e.id} / ${v.param_id}`);
       const pp = paramById.get(v.param_id);
       if (pp === undefined) return bad(e.id, `表情が未知の param_id を指す: ${e.id} -> ${v.param_id}`);
       if (v.value < pp.min || v.value > pp.max) return bad(e.id, `表情の値がパラメータの宣言範囲 [min, max] の外: ${e.id} / ${v.param_id}`);

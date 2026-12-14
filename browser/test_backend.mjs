@@ -1056,6 +1056,18 @@ test('playback: 再生した値は set_params に通り frame に反映される
   }
 });
 
+test('playback: 表情の param_id の昇順は UTF-8 バイト辞書順で判定する（U+E000 < U+10000。UTF-16 順では逆）', () => {
+  const lo = '\uE000';
+  const hi = '\u{10000}';
+  assert.ok(lo > hi, 'UTF-16 コード単位順では逆転する前提');
+  const make = (order) => signed((s) => {
+    for (const id of [lo, hi]) s.parameters.push({ default: 0, id, max: 1, min: -1, type: 'Float', unit: 'ratio' });
+    s.expressions = [{ id: 'u', values: order.map((param_id) => ({ param_id, value: 0 })) }];
+  });
+  assert.ok(load(make([lo, hi]), sampleAssets()).ok);
+  expectLoad(load(make([hi, lo]), sampleAssets()), 'InvalidSpec');
+});
+
 test('load: v2 の仕様は UnsupportedVersion（expected "3"）で拒否する。移行は書き出し器の再実行', () => {
   const v2 = clone(SAMPLE);
   v2.version = 2;
