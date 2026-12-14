@@ -51,7 +51,7 @@ Sigil 製の基盤です。
 | 段0 | 動き仕様・検証規則・実行部境界の ADR 固定 | 完了（[ADR 0001](docs/decisions/0001-karakuri-motion-spec-and-validation.md)） |
 | 段1 | 仕様チェッカ（描画なし。欠落・矛盾・破綻条件の検出と機械可読な仕様一覧） | **完了** |
 | 段2 | ブラウザバックエンドで1キャラクターを動かす（MVP の核） | 進行中（2-1 仕様 v2・参照実装、2-2 PSD 取り込み、2-3 ブラウザバックエンド境界、2-4 適合試験、2-5 WebGL2 最小レンダラと動作プレビュー（合成素材）完了。[ADR 0002](docs/decisions/0002-karakuri-stage2-browser-backend.md)） |
-| 段3 | 物理の揺れ、表情・モーション、口パク、顔追従入力 | 未着手 |
+| 段3 | 物理の揺れ、表情・モーション、口パク、顔追従入力 | 進行中（3-0 ADR 起草（提案）。実装は 3-1 以降。[ADR 0003](docs/decisions/0003-karakuri-stage3-physics-motion-lipsync-tracking.md)） |
 | 段4 | Atelier での仕様・検査結果表示、forge-attest による出所証明 | 未着手 |
 | 段5 | Kagami（ブラウザ）／ネイティブ実行への展開 | 未着手 |
 
