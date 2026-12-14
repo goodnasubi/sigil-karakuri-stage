@@ -129,6 +129,33 @@ struct RPhysics {
   max_acceleration: Float,
 }
 
+struct RExprValue {
+  param_id: String,
+  value: Float,
+}
+
+struct RExpression {
+  id: String,
+  values: List<RExprValue>,
+}
+
+struct RMotionKey {
+  step: Int,
+  value: Float,
+}
+
+struct RMotionTrack {
+  param_id: String,
+  keys: List<RMotionKey>,
+}
+
+struct RMotion {
+  id: String,
+  looping: Bool,
+  duration_steps: Int,
+  tracks: List<RMotionTrack>,
+}
+
 struct RTolerancePair {
   abs: Float,
   rel: Float,
@@ -154,6 +181,8 @@ struct RSpec {
   step_dt: Float,
   physics_dts: List<RPhysicsDt>,
   physics: List<RPhysics>,
+  expressions: List<RExpression>,
+  motions: List<RMotion>,
   conformance: RConformance,
 }
 
@@ -377,6 +406,46 @@ fn req_str(nodes: &List<JsonNode>, obj: Int, key: String) -> Result<String, Stri
     }
   }
   return Err("文字列フィールドが欠落または型不正");
+}
+
+fn req_int(nodes: &List<JsonNode>, obj: Int, key: String) -> Result<Int, String>
+  intent "必須の整数フィールドを読む"
+  requires none
+  ensures none
+  effects none
+{
+  match as_int(&nodes, find_field(&nodes, obj, key.clone())) {
+    Some(v) => {
+      return Ok(v);
+    }
+    None => {
+      return Err(cat("整数フィールドが欠落または型不正: ", key));
+    }
+  }
+  return Err("整数フィールドが欠落または型不正");
+}
+
+fn as_bool(nodes: &List<JsonNode>, idx: Int) -> Option<Bool>
+  intent "ノードを真偽値として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Bool(v) => {
+          return Some(v);
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
 }
 
 fn req_float(nodes: &List<JsonNode>, obj: Int, key: String) -> Result<Float, String>
@@ -917,6 +986,132 @@ fn parse_spec_v2(nodes: &List<JsonNode>, spec_idx: Int) -> Result<RSpec, String>
     }
   }
 
+  // expressions（v3）
+  let mut expressions = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "expressions")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("expressions 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let mut values = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "values")) {
+              Some(varr) => {
+                let mut j = 0;
+                while j < varr.len() {
+                  match varr.get(j) {
+                    Some(vi) => {
+                      if !is_object(&nodes, vi) {
+                        return Err("expressions.values 要素がオブジェクトでない");
+                      }
+                      let pid = req_str(&nodes, vi, "param_id")?;
+                      let val = req_float(&nodes, vi, "value")?;
+                      values.push(RExprValue { param_id: pid, value: val });
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("expressions.values が配列でない");
+              }
+            }
+            expressions.push(RExpression { id: id, values: values });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("expressions が配列でない");
+    }
+  }
+
+  // motions（v3）
+  let mut motions = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "motions")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("motions 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let mut looping = false;
+            match as_bool(&nodes, find_field(&nodes, item, "loop")) {
+              Some(b) => {
+                looping = b;
+              }
+              None => {
+                return Err("motions.loop が真偽値でない");
+              }
+            }
+            let dur = req_int(&nodes, item, "duration_steps")?;
+            let mut tracks = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "tracks")) {
+              Some(tarr) => {
+                let mut j = 0;
+                while j < tarr.len() {
+                  match tarr.get(j) {
+                    Some(ti) => {
+                      if !is_object(&nodes, ti) {
+                        return Err("motions.tracks 要素がオブジェクトでない");
+                      }
+                      let pid = req_str(&nodes, ti, "param_id")?;
+                      let mut keys = List.new();
+                      match as_array(&nodes, find_field(&nodes, ti, "keys")) {
+                        Some(karr) => {
+                          let mut k = 0;
+                          while k < karr.len() {
+                            match karr.get(k) {
+                              Some(ki) => {
+                                if !is_object(&nodes, ki) {
+                                  return Err("motions.tracks.keys 要素がオブジェクトでない");
+                                }
+                                let st = req_int(&nodes, ki, "step")?;
+                                let val = req_float(&nodes, ki, "value")?;
+                                keys.push(RMotionKey { step: st, value: val });
+                              }
+                              None => {}
+                            }
+                            k = k + 1;
+                          }
+                        }
+                        None => {
+                          return Err("motions.tracks.keys が配列でない");
+                        }
+                      }
+                      tracks.push(RMotionTrack { param_id: pid, keys: keys });
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("motions.tracks が配列でない");
+              }
+            }
+            motions.push(RMotion { id: id, looping: looping, duration_steps: dur, tracks: tracks });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("motions が配列でない");
+    }
+  }
+
   // conformance
   let conf_idx = find_field(&nodes, spec_idx, "conformance");
   if !is_object(&nodes, conf_idx) {
@@ -978,6 +1173,8 @@ fn parse_spec_v2(nodes: &List<JsonNode>, spec_idx: Int) -> Result<RSpec, String>
     step_dt: step_dt,
     physics_dts: physics_dts,
     physics: physics_full,
+    expressions: expressions,
+    motions: motions,
     conformance: conf,
   });
 }
@@ -2366,8 +2563,355 @@ fn run_physics_trace(s: &RSpec, digest: String, steps: Int, seq_id: String) -> R
   return error_output("SerializeError", "", "物理の積分記録を出力できなかった", 1);
 }
 
-fn run_reference(nodes: &List<JsonNode>, root: Int, has_params: Bool, params_text: String, step_count: Int, trace_steps: Int, seq_id: String) -> RefOutput
-  intent "パース済み karakuri-spec v2 JSON を検証し参照実装フレーム評価を実行する"
+// --- 表情・モーションの再生（段 3-2。ADR 0003 決定 2。(仕様, ステップ番号 n) だけで決まる純関数） ---
+
+fn validate_playback(s: &RSpec) -> Result<Bool, String>
+  intent "表情・モーションの規則（ID・昇順・重複・未知の param_id・値の範囲・キーの並び・物理の駆動先）を検査し、最初の違反を返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.expressions.len() {
+    match s.expressions.get(i) {
+      Some(ex) => {
+        if ex.id == "" {
+          return Err("表情の ID が空");
+        }
+        let mut j = 0;
+        while j < i {
+          match s.expressions.get(j) {
+            Some(pe) => {
+              if pe.id == ex.id {
+                return Err(cat("表情の ID が重複: ", ex.id.clone()));
+              }
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        let mut k = 0;
+        while k < ex.values.len() {
+          match ex.values.get(k) {
+            Some(ev) => {
+              if k > 0 {
+                match ex.values.get(k - 1) {
+                  Some(pv) => {
+                    if pv.param_id >= ev.param_id {
+                      return Err(cat("表情の param_id が昇順でない、または重複: ", ev.param_id.clone()));
+                    }
+                  }
+                  None => {}
+                }
+              }
+              let pi = find_param(&s, ev.param_id.clone());
+              if pi < 0 {
+                return Err(cat("表情が未知の param_id を指す: ", ev.param_id.clone()));
+              }
+              match s.parameters.get(pi) {
+                Some(pp) => {
+                  if ev.value < pp.min || ev.value > pp.max {
+                    return Err(cat("表情の値がパラメータの宣言範囲の外: ", ev.param_id.clone()));
+                  }
+                }
+                None => {}
+              }
+              if is_driven_param(&s, ev.param_id.clone()) {
+                return Err(cat("表情が物理の駆動先を駆動している: ", ev.param_id.clone()));
+              }
+            }
+            None => {}
+          }
+          k = k + 1;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  i = 0;
+  while i < s.motions.len() {
+    match s.motions.get(i) {
+      Some(mo) => {
+        if mo.id == "" {
+          return Err("モーションの ID が空");
+        }
+        let mut j = 0;
+        while j < i {
+          match s.motions.get(j) {
+            Some(pm) => {
+              if pm.id == mo.id {
+                return Err(cat("モーションの ID が重複: ", mo.id.clone()));
+              }
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        if mo.duration_steps < 1 {
+          return Err(cat("duration_steps が 1 未満: ", mo.id.clone()));
+        }
+        let mut ti = 0;
+        while ti < mo.tracks.len() {
+          match mo.tracks.get(ti) {
+            Some(tr) => {
+              let mut tj = 0;
+              while tj < ti {
+                match mo.tracks.get(tj) {
+                  Some(pt) => {
+                    if pt.param_id == tr.param_id {
+                      return Err(cat("同じパラメータのトラックが複数ある: ", tr.param_id.clone()));
+                    }
+                  }
+                  None => {}
+                }
+                tj = tj + 1;
+              }
+              let pi = find_param(&s, tr.param_id.clone());
+              if pi < 0 {
+                return Err(cat("モーションが未知の param_id を指す: ", tr.param_id.clone()));
+              }
+              if is_driven_param(&s, tr.param_id.clone()) {
+                return Err(cat("モーションが物理の駆動先を駆動している: ", tr.param_id.clone()));
+              }
+              if tr.keys.len() < 2 {
+                return Err(cat("トラックのキーが 2 点未満: ", tr.param_id.clone()));
+              }
+              let mut pmin = 0.0;
+              let mut pmax = 0.0;
+              match s.parameters.get(pi) {
+                Some(pp) => {
+                  pmin = pp.min;
+                  pmax = pp.max;
+                }
+                None => {}
+              }
+              let mut ki = 0;
+              while ki < tr.keys.len() {
+                match tr.keys.get(ki) {
+                  Some(k) => {
+                    if k.step < 0 || k.step > mo.duration_steps {
+                      return Err(cat("キーの step が範囲外: ", tr.param_id.clone()));
+                    }
+                    if ki > 0 {
+                      match tr.keys.get(ki - 1) {
+                        Some(pk) => {
+                          if pk.step >= k.step {
+                            return Err(cat("キーの step が狭義単調増加でない: ", tr.param_id.clone()));
+                          }
+                        }
+                        None => {}
+                      }
+                    }
+                    if k.value < pmin || k.value > pmax {
+                      return Err(cat("キーの値がパラメータの宣言範囲の外: ", tr.param_id.clone()));
+                    }
+                  }
+                  None => {}
+                }
+                ki = ki + 1;
+              }
+            }
+            None => {}
+          }
+          ti = ti + 1;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return Ok(true);
+}
+
+fn track_value_at(keys: &List<RMotionKey>, s: Int) -> Float
+  intent "トラックの区分線形補間。先頭キー以前は先頭値、最終キー以降は最終値を保つ（ADR 0003 決定 2、仕様書 §3.8）"
+  requires none
+  ensures none
+  effects none
+{
+  let n = keys.len();
+  let mut first_step = 0;
+  let mut first_val = 0.0;
+  match keys.get(0) {
+    Some(k) => {
+      first_step = k.step;
+      first_val = k.value;
+    }
+    None => {}
+  }
+  if s <= first_step {
+    return first_val;
+  }
+  let mut last_step = 0;
+  let mut last_val = 0.0;
+  match keys.get(n - 1) {
+    Some(k) => {
+      last_step = k.step;
+      last_val = k.value;
+    }
+    None => {}
+  }
+  if s >= last_step {
+    return last_val;
+  }
+  let mut i = 0;
+  while i + 1 < n {
+    match keys.get(i) {
+      Some(a) => {
+        match keys.get(i + 1) {
+          Some(b) => {
+            if a.step <= s && s < b.step {
+              let t = to_float(s - a.step) / to_float(b.step - a.step);
+              return a.value + (b.value - a.value) * t;
+            }
+          }
+          None => {}
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return last_val;
+}
+
+fn motion_local_step(mo: &RMotion, n: Int) -> Int
+  intent "再生ステップ n から、モーション内のステップを求める（loop は duration_steps で割った余り。ループしなければ n のまま）"
+  requires none
+  ensures none
+  effects none
+{
+  if mo.looping {
+    return n % mo.duration_steps;
+  }
+  return n;
+}
+
+fn run_expression(s: &RSpec, digest: String, id: String) -> RefOutput
+  intent "表情の値の組（param_id 昇順）を出力する"
+  requires none
+  ensures none
+  effects none
+{
+  match validate_playback(&s) {
+    Ok(_) => {}
+    Err(e) => {
+      return error_output("InvalidSpec", "", e, 2);
+    }
+  }
+  let mut i = 0;
+  while i < s.expressions.len() {
+    match s.expressions.get(i) {
+      Some(ex) => {
+        if ex.id == id {
+          let mut b = List.new();
+          let mut arr = empty_ints();
+          let mut k = 0;
+          while k < ex.values.len() {
+            match ex.values.get(k) {
+              Some(ev) => {
+                let mut f = empty_fields();
+                f.push(JsonField.new("param_id", b_str(&mut b, ev.param_id.clone())));
+                f.push(JsonField.new("value", b_float(&mut b, ev.value)));
+                arr.push(b_obj(&mut b, f));
+              }
+              None => {}
+            }
+            k = k + 1;
+          }
+          let mut root_f = empty_fields();
+          root_f.push(JsonField.new("expression_id", b_str(&mut b, id.clone())));
+          root_f.push(JsonField.new("format", b_str(&mut b, "karakuri-expression")));
+          root_f.push(JsonField.new("spec_digest", b_str(&mut b, digest)));
+          root_f.push(JsonField.new("values", b_arr(&mut b, arr)));
+          root_f.push(JsonField.new("version", b_int(&mut b, 1)));
+          let root = b_obj(&mut b, root_f);
+          let val = JsonValue.new(b, root);
+          match json.stringify(&val) {
+            Ok(bytes) => {
+              return RefOutput { json: bytes.to_string_utf8().unwrap_or(""), code: 0 };
+            }
+            Err(_) => {
+              return error_output("InvalidSpec", "", "表情の出力のシリアライズに失敗した", 2);
+            }
+          }
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return error_output("UsageError", "", cat("未知の表情 ID: ", id), 2);
+}
+
+fn run_motion(s: &RSpec, digest: String, id: String, steps: Int) -> RefOutput
+  intent "モーションを n = 0 .. steps-1 で再生し、トラックごとの値の列を出力する（(仕様, n) だけで決まる純関数）"
+  requires none
+  ensures none
+  effects none
+{
+  match validate_playback(&s) {
+    Ok(_) => {}
+    Err(e) => {
+      return error_output("InvalidSpec", "", e, 2);
+    }
+  }
+  let mut i = 0;
+  while i < s.motions.len() {
+    match s.motions.get(i) {
+      Some(mo) => {
+        if mo.id == id {
+          let mut b = List.new();
+          let mut tr_arr = empty_ints();
+          let mut ti = 0;
+          while ti < mo.tracks.len() {
+            match mo.tracks.get(ti) {
+              Some(tr) => {
+                let mut vals = empty_ints();
+                let mut n = 0;
+                while n < steps {
+                  let sl = motion_local_step(&mo, n);
+                  vals.push(b_float(&mut b, track_value_at(&tr.keys, sl)));
+                  n = n + 1;
+                }
+                let mut f = empty_fields();
+                f.push(JsonField.new("param_id", b_str(&mut b, tr.param_id.clone())));
+                f.push(JsonField.new("values", b_arr(&mut b, vals)));
+                tr_arr.push(b_obj(&mut b, f));
+              }
+              None => {}
+            }
+            ti = ti + 1;
+          }
+          let mut root_f = empty_fields();
+          root_f.push(JsonField.new("format", b_str(&mut b, "karakuri-motion-trace")));
+          root_f.push(JsonField.new("motion_id", b_str(&mut b, id.clone())));
+          root_f.push(JsonField.new("spec_digest", b_str(&mut b, digest)));
+          root_f.push(JsonField.new("step_count", b_int(&mut b, steps)));
+          root_f.push(JsonField.new("tracks", b_arr(&mut b, tr_arr)));
+          root_f.push(JsonField.new("version", b_int(&mut b, 1)));
+          let root = b_obj(&mut b, root_f);
+          let val = JsonValue.new(b, root);
+          match json.stringify(&val) {
+            Ok(bytes) => {
+              return RefOutput { json: bytes.to_string_utf8().unwrap_or(""), code: 0 };
+            }
+            Err(_) => {
+              return error_output("InvalidSpec", "", "モーションの出力のシリアライズに失敗した", 2);
+            }
+          }
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return error_output("UsageError", "", cat("未知のモーション ID: ", id), 2);
+}
+
+fn run_reference(nodes: &List<JsonNode>, root: Int, has_params: Bool, params_text: String, step_count: Int, trace_steps: Int, seq_id: String, play_kind: String, play_id: String, play_steps: Int) -> RefOutput
+  intent "パース済み karakuri-spec v3 JSON を検証し参照実装フレーム評価を実行する"
   requires none
   ensures none
   effects none
@@ -2396,8 +2940,8 @@ fn run_reference(nodes: &List<JsonNode>, root: Int, has_params: Bool, params_tex
       return error_output("UnsupportedVersion", "", "version 欄が欠落または整数でない", 2);
     }
   }
-  if ver != 2 {
-    return error_output("UnsupportedVersion", "", "版不一致: 非対応の karakuri-spec 版番号（対応版: 2）", 2);
+  if ver != 3 {
+    return error_output("UnsupportedVersion", "", "版不一致: 非対応の karakuri-spec 版番号（対応版: 3）", 2);
   }
   let mut digest = "";
   match as_str(&nodes, find_field(&nodes, root, "digest")) {
@@ -2430,6 +2974,12 @@ fn run_reference(nodes: &List<JsonNode>, root: Int, has_params: Bool, params_tex
     Ok(spec) => {
       match validate_spec_for_eval(&spec) {
         Ok(_) => {
+          if play_kind == "expression" {
+            return run_expression(&spec, digest, play_id);
+          }
+          if play_kind == "motion" {
+            return run_motion(&spec, digest, play_id, play_steps);
+          }
           if trace_steps >= 0 {
             return run_physics_trace(&spec, digest, trace_steps, seq_id);
           }
@@ -2485,7 +3035,7 @@ pub fn main() -> Int
 {
   let args = env.args();
   if args.len() < 1 {
-    let out = error_output("UsageError", "", "使い方: reference <仕様一覧JSON> [--params <パラメータJSON>] [--step-count <非負整数>] | reference <仕様一覧JSON> --steps <正の整数> [--sequence step_max|step_min|impulse_max|oscillate_full|ramp]", 2);
+    let out = error_output("UsageError", "", "使い方: reference <仕様一覧JSON> [--params <パラメータJSON>] [--step-count <非負整数>] | reference <仕様一覧JSON> --steps <正の整数> [--sequence step_max|step_min|impulse_max|oscillate_full|ramp] | reference <仕様一覧JSON> --expression <ID> | reference <仕様一覧JSON> --motion <ID> --motion-steps <正の整数>", 2);
     console.log(&out.json);
     process.exit(out.code);
     return out.code;
@@ -2503,6 +3053,9 @@ pub fn main() -> Int
   let mut trace_steps = -1;
   let mut seq_id = "";
   let mut seen_step_count = false;
+  let mut play_kind = "";
+  let mut play_id = "";
+  let mut play_steps = -1;
   let mut seen_steps = false;
   let mut idx = 1;
   while idx < args.len() {
@@ -2618,13 +3171,88 @@ pub fn main() -> Int
             }
             idx = idx + 2;
           } else {
-            let out = error_output("UsageError", "", cat("未知の引数: ", flag), 2);
-            console.log(&out.json);
-            process.exit(out.code);
-            return out.code;
+            if flag == "--expression" || flag == "--motion" {
+              if idx + 1 >= args.len() || play_kind != "" {
+                let out = error_output("UsageError", "", "--expression・--motion は ID を 1 つだけ指定する", 2);
+                console.log(&out.json);
+                process.exit(out.code);
+                return out.code;
+              }
+              match args.get(idx + 1) {
+                Some(v) => {
+                  play_id = v.clone();
+                }
+                None => {}
+              }
+              play_kind = "expression";
+              if flag == "--motion" {
+                play_kind = "motion";
+              }
+              idx = idx + 2;
+            } else {
+              if flag == "--motion-steps" {
+                if idx + 1 >= args.len() || play_steps >= 0 {
+                  let out = error_output("UsageError", "", "--motion-steps には正の整数を 1 回だけ指定する", 2);
+                  console.log(&out.json);
+                  process.exit(out.code);
+                  return out.code;
+                }
+                let mut ms_str = "";
+                match args.get(idx + 1) {
+                  Some(v) => {
+                    ms_str = v.clone();
+                  }
+                  None => {}
+                }
+                match parse_nonneg_int(&ms_str) {
+                  Some(ms) => {
+                    if ms < 1 {
+                      let out = error_output("UsageError", "", "--motion-steps は 1 以上の整数が必要", 2);
+                      console.log(&out.json);
+                      process.exit(out.code);
+                      return out.code;
+                    }
+                    play_steps = ms;
+                  }
+                  None => {
+                    let out = error_output("UsageError", "", cat("--motion-steps が非負整数でない: ", ms_str), 2);
+                    console.log(&out.json);
+                    process.exit(out.code);
+                    return out.code;
+                  }
+                }
+                idx = idx + 2;
+              } else {
+                let out = error_output("UsageError", "", cat("未知の引数: ", flag), 2);
+                console.log(&out.json);
+                process.exit(out.code);
+                return out.code;
+              }
+            }
           }
         }
       }
+    }
+  }
+  if play_kind != "" || play_steps >= 0 {
+    let mut bad = false;
+    if has_params || seen_step_count || trace_steps >= 0 || seq_id != "" {
+      bad = true;
+    }
+    if play_kind == "expression" && play_steps >= 0 {
+      bad = true;
+    }
+    if play_kind == "motion" && play_steps < 1 {
+      bad = true;
+    }
+    if play_kind == "" {
+      bad = true;
+    }
+    if bad {
+      let out = error_output("UsageError", "", "再生の指定が不正: --expression <ID>、または --motion <ID> --motion-steps <N> を、他のモード（--params・--step-count・--steps・--sequence）と併用せずに指定する", 2);
+      console.log(&out.json);
+      process.exit(out.code);
+      return out.code;
     }
   }
   if seq_id != "" && trace_steps < 0 {
@@ -2669,7 +3297,7 @@ pub fn main() -> Int
       match json.parse(&text.as_bytes()) {
         Ok(value) => {
           let nodes = value.nodes();
-          let out = run_reference(&nodes, value.root(), has_params, params_text, step_count, trace_steps, seq_id);
+          let out = run_reference(&nodes, value.root(), has_params, params_text, step_count, trace_steps, seq_id, play_kind, play_id, play_steps);
           console.log(&out.json);
           process.exit(out.code);
           return out.code;

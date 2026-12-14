@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { PHYSICS_SEQUENCES, compareFrames, comparePhysics, formatFailure, physicsSequenceInput, readPhysicsTolerance, readTolerances, withinTolerance } from './karakuri-conformance.mjs';
+import { PHYSICS_SEQUENCES, compareFrames, comparePhysics, comparePlayback, formatFailure, physicsSequenceInput, readParameterTolerance, readPhysicsTolerance, readTolerances, withinTolerance } from './karakuri-conformance.mjs';
+import { composeParams, expressionRecord, motionTrace, trackValueAt } from './karakuri-playback.mjs';
 import { canonicalSpecJson, createBackend, specDigest } from './karakuri-backend.mjs';
-import { backendPhysicsRun, backendPhysicsTrace, gate, paramsAfterPhysics, referencePhysicsTrace, runConformance, runPhysicsConformance, sampleAssets } from './run_conformance.mjs';
+import { backendPhysicsRun, backendPhysicsTrace, gate, paramsAfterPhysics, playbackSteps, referenceExpression, referenceMotion, referencePhysicsTrace, runConformance, runPhysicsConformance, runPlaybackConformance, sampleAssets } from './run_conformance.mjs';
 
 const [samplePath, checker, reference, tiebreakPath, counterexamplePath, unverifiedPath, chainPath, saturatingPath] = process.argv.slice(2);
 assert.ok(saturatingPath, '使い方: node test_conformance.mjs <サンプル> <チェッカ> <参照実装> <タイブレーク> <反例仕様> <未検証仕様> <物理連鎖> <物理飽和>');
@@ -660,6 +661,8 @@ test('impulse_max の静止値は 0 を入力パラメータの宣言範囲に�
     const q = s.parameters.find((x) => x.id === 'head_yaw');
     q.min = 5;
     q.default = 5;
+    s.expressions = []; // head_yaw の範囲が変わると表情・モーションの値が範囲外になる。この試験は物理の入力列だけを見る
+    s.motions = [];
   });
   const doc = JSON.parse(readFileSync(path, 'utf8'));
   for (const seq of PHYSICS_SEQUENCES) {
@@ -689,6 +692,131 @@ test('物理記録の上限（1024 件）: 古い飽和が落ちても、seq か
   const bad = clone(run.trace);
   bad.saturations[10].step += 1;
   assert.equal(comparePhysics(satDoc, bad, aligned).ok, false);
+});
+
+// ---- 段 3-2: 表情・モーション再生の適合（参照実装 --expression / --motion と再生モジュールを tolerances.parameter_value で比べる） ----
+
+test('再生の適合: サンプルの全表情・全モーションが合格する（周期 3 倍超・周期の境目・set_params を通した frame も一致）', () => {
+  const res = runPlaybackConformance(samplePath, { checker, reference });
+  assert.equal(res.stage, 'compare');
+  assert.equal(res.gate.verdict, 'verified');
+  assert.ok(res.ok, JSON.stringify(res.cases.filter((c) => !c.ok)));
+  const labels = res.cases.map((c) => c.label);
+  for (const l of ['expression:calm', 'expression:sleepy', 'motion:nod', 'motion:sweep', 'motion-frame:nod@40', 'motion-frame:sweep@30']) assert.ok(labels.includes(l), l);
+  const nod = SAMPLE.spec.motions.find((m) => m.id === 'nod');
+  assert.ok(playbackSteps(nod) > 3 * nod.duration_steps, 'ループの境目を 3 回以上またぐ');
+});
+
+test('再生の適合: 前段ゲートで verified でない仕様は拒否する', () => {
+  const res = runPlaybackConformance(counterexamplePath, { checker, reference });
+  assert.equal(res.stage, 'gate');
+  assert.equal(res.ok, false);
+  assert.deepEqual(res.cases, []);
+});
+
+test('再生の適合: 許容誤差は parameter_value だけから読む。判定は |a-r| <= abs + rel*|r| で、非有限は無条件で不合格', () => {
+  assert.deepEqual(readParameterTolerance(SAMPLE), SAMPLE.spec.conformance.tolerances.parameter_value);
+  const bad = clone(SAMPLE);
+  bad.spec.conformance.tolerances.parameter_value.abs = -1;
+  assert.throws(() => readParameterTolerance(bad));
+  const tol = SAMPLE.spec.conformance.tolerances.parameter_value;
+  const r = motionTrace(SAMPLE, 'nod', 50);
+  assert.equal(comparePlayback(SAMPLE, 'motion', clone(r), clone(r)).ok, true);
+  // 許容誤差の内側のずれは合格、外側は不合格（値 v のずれ d が abs + rel*|v| を超えるか）
+  const v = r.tracks[0].values[12];
+  const inside = clone(r);
+  inside.tracks[0].values[12] = v + (tol.abs + tol.rel * Math.abs(v)) * 0.5;
+  const outside = clone(r);
+  outside.tracks[0].values[12] = v + (tol.abs + tol.rel * Math.abs(v)) * 2 + 1e-9;
+  assert.equal(comparePlayback(SAMPLE, 'motion', inside, r).ok, tol.abs + tol.rel > 0);
+  const c = comparePlayback(SAMPLE, 'motion', outside, r);
+  assert.equal(c.ok, false);
+  assert.equal(c.failures[0].path, 'playback.tracks[0].values[12]');
+  assert.equal(c.failures[0].part_id, r.tracks[0].param_id);
+  assert.ok(formatFailure(c.failures[0]).includes('不合格'));
+  for (const nonFinite of [NaN, Infinity, -Infinity, null, '1', undefined]) {
+    const m = clone(r);
+    m.tracks[1].values[3] = nonFinite;
+    assert.equal(comparePlayback(SAMPLE, 'motion', m, r).ok, false, String(nonFinite));
+    assert.equal(comparePlayback(SAMPLE, 'motion', r, m).ok, false, `参照側 ${String(nonFinite)}`);
+  }
+});
+
+test('再生の適合: 変異（ループの剰余の誤り・1 ステップのずれ・保持の誤り・値の欠け・版・ID・param_id の食い違い）を検出する', () => {
+  const nod = SAMPLE.spec.motions.find((m) => m.id === 'nod');
+  const n = playbackSteps(nod);
+  const ref = referenceMotion(reference, samplePath, 'nod', n);
+  const good = motionTrace(SAMPLE, 'nod', n);
+  assert.equal(comparePlayback(SAMPLE, 'motion', good, ref).ok, true);
+  const mutants = {
+    'ループの剰余を duration_steps + 1 にした': (m) => { const keys = SAMPLE.spec.motions[0].tracks[1].keys; m.tracks[1].values = m.tracks[1].values.map((_, k) => trackValueAt(keys, k % (nod.duration_steps + 1))); },
+    '1 ステップ遅れた': (m) => { m.tracks[1].values.unshift(m.tracks[1].values[0]); m.tracks[1].values.pop(); },
+    '先頭キーより前を 0 にした': (m) => { m.tracks[0].values[0] = 0; },
+    '最終キー以降の保持を誤った': (m) => { m.tracks[0].values[nod.duration_steps - 1] = 0.5; },
+    '値が 1 個足りない': (m) => { m.tracks[0].values.pop(); },
+    'トラックが 1 本足りない': (m) => { m.tracks.pop(); },
+    'param_id が違う': (m) => { m.tracks[0].param_id = 'hair_sway'; },
+    'motion_id が違う': (m) => { m.motion_id = 'sweep'; },
+    'step_count が違う': (m) => { m.step_count += 1; },
+    '版が違う': (m) => { m.version = 2; },
+    'spec_digest が違う': (m) => { m.spec_digest = '0'.repeat(64); },
+    '余分な欄': (m) => { m.extra = 1; },
+  };
+  for (const [name, mutate] of Object.entries(mutants)) {
+    const m = clone(good);
+    mutate(m);
+    assert.equal(comparePlayback(SAMPLE, 'motion', m, ref).ok, false, name);
+  }
+  // 参照実装が同じ位置で別の値を返したときも検出する（参照側の改ざんではなく、比較器が両側から見ていることの確認）
+  const r2 = clone(ref);
+  r2.tracks[0].values[nod.duration_steps] += 1;
+  assert.equal(comparePlayback(SAMPLE, 'motion', good, r2).ok, false);
+});
+
+test('再生の適合: 表情の値の食い違いを検出し、再生モジュールの出力は参照実装と一致する', () => {
+  for (const e of SAMPLE.spec.expressions) {
+    const ref = referenceExpression(reference, samplePath, e.id);
+    const good = expressionRecord(SAMPLE, e.id);
+    assert.equal(comparePlayback(SAMPLE, 'expression', good, ref).ok, true, e.id);
+    const m = clone(good);
+    m.values[0].value += 0.01;
+    assert.equal(comparePlayback(SAMPLE, 'expression', m, ref).ok, false);
+    const m2 = clone(good);
+    m2.values.pop();
+    assert.equal(comparePlayback(SAMPLE, 'expression', m2, ref).ok, false);
+    const m3 = clone(good);
+    m3.values[0].value = NaN;
+    assert.equal(comparePlayback(SAMPLE, 'expression', m3, ref).ok, false);
+  }
+  assert.throws(() => comparePlayback(SAMPLE, 'nope', {}, {}));
+});
+
+test('再生の適合: ランナーの tamper（再生モジュールの出力の書き換え）は不合格になり、どのモーションのどの値かが分かる', () => {
+  const res = runPlaybackConformance(samplePath, {
+    checker,
+    reference,
+    tamper: (rec, info) => {
+      if (info.label === 'motion:sweep') rec.tracks[0].values[30] += 1e-3; // 周期の終端（duration_steps）の値だけ崩す
+      return rec;
+    },
+  });
+  assert.equal(res.ok, false);
+  const bad = res.cases.filter((c) => !c.ok);
+  assert.deepEqual(bad.map((c) => c.label), ['motion:sweep']);
+  assert.equal(bad[0].failures[0].path, 'playback.tracks[0].values[30]');
+});
+
+test('再生の適合: 再生した値は物理の駆動先を含まず、複数ステップの合成が範囲内で、境界の set_params を毎ステップ通る', () => {
+  const be = createBackend();
+  const l = be.load(SAMPLE, sampleAssets(SAMPLE));
+  assert.ok(l.ok);
+  for (let k = 0; k < 200; k++) {
+    const params = composeParams(SAMPLE, { expression: k % 2 === 0 ? 'calm' : 'sleepy', motion: k % 3 === 0 ? 'nod' : 'sweep' }, k);
+    assert.equal('hair_sway' in params, false);
+    assert.ok(be.set_params(l.value, params).ok, `k=${k}`);
+    assert.ok(be.step(l.value, SAMPLE.spec.step_dt).ok);
+  }
+  assert.deepEqual(l.value.rejection_log, []);
 });
 
 console.log(`conformance: ${passed} tests passed`);

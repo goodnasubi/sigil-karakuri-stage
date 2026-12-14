@@ -10,6 +10,10 @@
 // 段 3-1（ADR 0003 決定 1）: 物理の適合 comparePhysics を足す。参照実装の積分記録（--steps）とバックエンドの物理の状態を、
 // ステップごとに tolerances.physics_output（変位 pos・速度 vel・加速度 acc）だけで比べる。判定規則は同じ（|a - r| <= abs + rel * |r|、非有限は無条件で不合格）。
 // 入力値 input・物理 ID の並び・飽和記録（ステップ番号・physics_id・どの上限か）は完全一致を求める。
+//
+// 段 3-2（ADR 0003 決定 2）: 表情・モーション再生の適合 comparePlayback を足す。参照実装の再生記録（--expression / --motion --motion-steps）と
+// 再生モジュール（karakuri-playback.mjs）の出力を、tolerances.parameter_value だけで比べる（判定規則は同じ。非有限は無条件で不合格）。
+// 形式・版・spec_digest・ID・param_id の並び・ステップ数は完全一致を求める。
 
 const TOLERANCE_NAMES = ['vertex_position', 'draw_order'];
 const PHYSICS_TRACE_KEYS = ['format', 'physics', 'saturations', 'sequence', 'spec_digest', 'step_count', 'version'];
@@ -193,6 +197,69 @@ export function comparePhysics(specDoc, actual, reference) {
     const norm = (list) => list.map((e) => (isObj(e) && !keysDiffer(e, SATURATION_KEYS) ? `${e.step}|${e.physics_id}|${e.limit}` : JSON.stringify(e)));
     if (!same(norm(actual.saturations), norm(reference.saturations))) fail('physics_trace.saturations', null, 'saturations', actual.saturations, reference.saturations);
   }
+  return { ok: failures.length === 0, failures };
+}
+
+const PLAYBACK_TRACE_KEYS = ['format', 'motion_id', 'spec_digest', 'step_count', 'tracks', 'version'];
+const PLAYBACK_EXPR_KEYS = ['expression_id', 'format', 'spec_digest', 'values', 'version'];
+
+/** 仕様の `spec.conformance.tolerances.parameter_value` を読む。無い・不正なら例外。 */
+export function readParameterTolerance(specDoc) {
+  const p = specDoc?.spec?.conformance?.tolerances?.parameter_value;
+  if (p === null || typeof p !== 'object' || !Number.isFinite(p.abs) || !Number.isFinite(p.rel) || p.abs < 0 || p.rel < 0) {
+    throw new Error('spec.conformance.tolerances.parameter_value が不正（abs・rel は有限かつ 0 以上）');
+  }
+  return { abs: p.abs, rel: p.rel };
+}
+
+/**
+ * 表情の値の記録（kind 'expression'）またはモーションの値の記録（kind 'motion'）を比べる。戻り値 `{ ok, failures }`。
+ * failure: `{ path, part_id, field, actual, reference, tolerance? }`（`part_id` には param_id を入れる）。全件集める。
+ */
+export function comparePlayback(specDoc, kind, actual, reference) {
+  const tol = readParameterTolerance(specDoc);
+  const failures = [];
+  const fail = (path, id, field, a, r, tolerance) => failures.push({ path, part_id: id, field, actual: a, reference: r, ...(tolerance ? { tolerance } : {}) });
+  const num = (path, id, field, a, r) => {
+    if (!withinTolerance(a, r, tol)) fail(path, id, field, a, r, { ...tol, bound: tol.abs + tol.rel * Math.abs(r) });
+  };
+  if (kind !== 'expression' && kind !== 'motion') throw new Error(`未知の再生の種類: ${kind}`);
+  if (!isObj(actual) || !isObj(reference)) {
+    fail('playback', null, 'type', actual, reference);
+    return { ok: false, failures };
+  }
+  const keys = kind === 'motion' ? PLAYBACK_TRACE_KEYS : PLAYBACK_EXPR_KEYS;
+  if (keysDiffer(actual, keys) || keysDiffer(reference, keys)) fail('playback', null, 'keys', Object.keys(actual).sort(), Object.keys(reference).sort());
+  const exact = kind === 'motion' ? ['format', 'motion_id', 'spec_digest', 'step_count', 'version'] : ['format', 'expression_id', 'spec_digest', 'version'];
+  for (const k of exact) if (!Object.is(actual[k], reference[k])) fail(`playback.${k}`, null, k, actual[k], reference[k]);
+  if (kind === 'expression') {
+    if (!Array.isArray(actual.values) || !Array.isArray(reference.values) || actual.values.length !== reference.values.length) {
+      fail('playback.values', null, 'length', Array.isArray(actual.values) ? actual.values.length : actual.values, Array.isArray(reference.values) ? reference.values.length : reference.values);
+      return { ok: false, failures };
+    }
+    reference.values.forEach((r, i) => {
+      const a = actual.values[i];
+      const at = `playback.values[${i}]`;
+      if (!isObj(a) || !isObj(r)) return fail(at, null, 'type', a, r);
+      if (!Object.is(a.param_id, r.param_id)) fail(`${at}.param_id`, r.param_id, 'param_id', a.param_id, r.param_id);
+      num(`${at}.value`, r.param_id, 'value', a.value, r.value);
+    });
+    return { ok: failures.length === 0, failures };
+  }
+  if (!Array.isArray(actual.tracks) || !Array.isArray(reference.tracks) || actual.tracks.length !== reference.tracks.length) {
+    fail('playback.tracks', null, 'length', Array.isArray(actual.tracks) ? actual.tracks.length : actual.tracks, Array.isArray(reference.tracks) ? reference.tracks.length : reference.tracks);
+    return { ok: false, failures };
+  }
+  reference.tracks.forEach((r, i) => {
+    const a = actual.tracks[i];
+    const at = `playback.tracks[${i}]`;
+    if (!isObj(a) || !isObj(r)) return fail(at, null, 'type', a, r);
+    if (!Object.is(a.param_id, r.param_id)) fail(`${at}.param_id`, r.param_id, 'param_id', a.param_id, r.param_id);
+    if (!Array.isArray(a.values) || !Array.isArray(r.values) || a.values.length !== r.values.length) {
+      return fail(`${at}.values`, r.param_id, 'length', Array.isArray(a.values) ? a.values.length : a.values, Array.isArray(r.values) ? r.values.length : r.values);
+    }
+    for (let n = 0; n < r.values.length; n++) num(`${at}.values[${n}]`, r.param_id, 'value', a.values[n], r.values[n]);
+  });
   return { ok: failures.length === 0, failures };
 }
 

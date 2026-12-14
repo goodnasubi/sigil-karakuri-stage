@@ -179,6 +179,7 @@ export function canonicalString(s) {
 
 const T_STR = { t: 'str' };
 const T_INT = { t: 'int' };
+const T_BOOL = { t: 'bool' };
 const T_FLOAT = { t: 'float' };
 const obj = (fields, nullable = false) => ({ t: 'obj', fields, nullable });
 const arr = (item) => ({ t: 'arr', item });
@@ -233,6 +234,15 @@ const SPEC_SCHEMA = obj({
         deformer_id: T_STR,
         draw_order: T_FLOAT,
         opacity: T_FLOAT,
+      }),
+    ),
+    expressions: arr(obj({ id: T_STR, values: arr(obj({ param_id: T_STR, value: T_FLOAT })) })),
+    motions: arr(
+      obj({
+        id: T_STR,
+        loop: T_BOOL,
+        duration_steps: T_INT,
+        tracks: arr(obj({ param_id: T_STR, keys: arr(obj({ step: T_INT, value: T_FLOAT })) })),
       }),
     ),
     step_dt: T_FLOAT,
@@ -317,6 +327,12 @@ function walk(value, schema, path) {
         throw new Issue(pathKind(path), path, `UTF-8 で表現できない孤立サロゲートを含む: ${path}`);
       }
       return { text: canonicalString(value), copy: value };
+    }
+    case 'bool': {
+      if (typeof value !== 'boolean') {
+        throw new Issue(pathKind(path), path, `真偽値が必要（実際: ${describe(value)}）: ${path}`, 'boolean', describe(value));
+      }
+      return { text: value ? 'true' : 'false', copy: value };
     }
     case 'int': {
       if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
@@ -489,7 +505,9 @@ function checkInternal(s) {
     dup(s.meshes.map((m) => m.id), 'メッシュ') ||
     dup(s.deformers.map((d) => d.id), 'デフォーマ') ||
     dup(s.parts.map((p) => p.id), 'パーツ') ||
-    dup(s.physics.map((p) => p.id), '物理');
+    dup(s.physics.map((p) => p.id), '物理') ||
+    dup(s.expressions.map((e) => e.id), '表情') ||
+    dup(s.motions.map((m) => m.id), 'モーション');
   if (r) return r;
 
   const assetById = new Map(s.assets.map((a) => [a.id, a]));
@@ -581,6 +599,37 @@ function checkInternal(s) {
     const tp = paramById.get(p.target_param_id);
     if (!(-p.max_displacement >= tp.min && p.max_displacement <= tp.max)) {
       return bad(p.id, `区間 [-max_displacement, max_displacement] が駆動先 ${tp.id} の宣言範囲 [min, max] の部分集合でない: ${p.id}`);
+    }
+  }
+  // 表情・モーション（ADR 0003 決定 2。チェッカの静的検査 expressions・motions と同じ規則。再生は境界の外側が set_params に渡す）
+  for (const e of s.expressions) {
+    if (e.id === '') return bad('spec.expressions', '表情の ID が空');
+    for (let i = 0; i < e.values.length; i++) {
+      const v = e.values[i];
+      if (i > 0 && !(compareUtf8(e.values[i - 1].param_id, v.param_id) < 0)) return bad(e.id, `表情の param_id が昇順でない、または重複している: ${e.id} / ${v.param_id}`);
+      const pp = paramById.get(v.param_id);
+      if (pp === undefined) return bad(e.id, `表情が未知の param_id を指す: ${e.id} -> ${v.param_id}`);
+      if (v.value < pp.min || v.value > pp.max) return bad(e.id, `表情の値がパラメータの宣言範囲 [min, max] の外: ${e.id} / ${v.param_id}`);
+      if (drivenBy.has(v.param_id)) return bad(e.id, `表情が物理の駆動先のパラメータを駆動している: ${e.id} -> ${v.param_id}`);
+    }
+  }
+  for (const m of s.motions) {
+    if (m.id === '') return bad('spec.motions', 'モーションの ID が空');
+    if (m.duration_steps < 1) return bad(m.id, `duration_steps が 1 未満: ${m.id}`);
+    const seen = new Set();
+    for (const tr of m.tracks) {
+      if (seen.has(tr.param_id)) return bad(m.id, `同じパラメータのトラックが複数ある: ${m.id} / ${tr.param_id}`);
+      seen.add(tr.param_id);
+      const pp = paramById.get(tr.param_id);
+      if (pp === undefined) return bad(m.id, `モーションが未知の param_id を指す: ${m.id} -> ${tr.param_id}`);
+      if (drivenBy.has(tr.param_id)) return bad(m.id, `モーションが物理の駆動先のパラメータを駆動している: ${m.id} -> ${tr.param_id}`);
+      if (tr.keys.length < 2) return bad(m.id, `トラックのキーが 2 点未満: ${m.id} / ${tr.param_id}`);
+      for (let i = 0; i < tr.keys.length; i++) {
+        const k = tr.keys[i];
+        if (k.step < 0 || k.step > m.duration_steps) return bad(m.id, `キーの step が 0 以上 duration_steps 以下でない: ${m.id} / ${tr.param_id}`);
+        if (i > 0 && !(tr.keys[i - 1].step < k.step)) return bad(m.id, `キーの step が狭義単調増加でない: ${m.id} / ${tr.param_id}`);
+        if (k.value < pp.min || k.value > pp.max) return bad(m.id, `キーの値がパラメータの宣言範囲 [min, max] の外: ${m.id} / ${tr.param_id}`);
+      }
     }
   }
   if (!(s.invariants.max_stretch_ratio > 1)) return bad('spec.invariants.max_stretch_ratio', 'invariants.max_stretch_ratio は 1.0 より大きい必要がある');
@@ -812,8 +861,8 @@ export function createBackend() {
       if (spec.format !== 'karakuri-spec') {
         return fail('LoadError', 'UnsupportedFormat', { target: 'format', expected: 'karakuri-spec', actual: shown(spec.format), reason: `未対応の形式: ${shown(spec.format)}` });
       }
-      if (spec.version !== 2) {
-        return fail('LoadError', 'UnsupportedVersion', { target: 'version', expected: '2', actual: textOf(spec.version), reason: `未対応の版: ${textOf(spec.version)}（v1 を含め黙って変換しない）` });
+      if (spec.version !== 3) {
+        return fail('LoadError', 'UnsupportedVersion', { target: 'version', expected: '3', actual: textOf(spec.version), reason: `未対応の版: ${textOf(spec.version)}（v1・v2 を含め黙って変換しない）` });
       }
       const declared = spec.digest;
       if (typeof declared !== 'string' || !HEX64.test(declared)) {

@@ -8,8 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { PHYSICS_SEQUENCES, compareFrames, comparePhysics, formatFailure, physicsSequenceInput } from './karakuri-conformance.mjs';
+import { PHYSICS_SEQUENCES, compareFrames, comparePhysics, comparePlayback, formatFailure, physicsSequenceInput } from './karakuri-conformance.mjs';
 import { createBackend } from './karakuri-backend.mjs';
+import { composeParams, expressionRecord, motionTrace } from './karakuri-playback.mjs';
 
 const enc = new TextEncoder();
 
@@ -217,6 +218,62 @@ export function runConformance(specPath, { checker, reference, extraParams = [],
   return { ok: cases.every((c) => c.ok), stage: 'compare', gate: g, cases };
 }
 
+/** 参照実装の表情の値（--expression <ID>）。 */
+export function referenceExpression(referencePath, specPath, id) {
+  const r = spawnSync(referencePath, [specPath, '--expression', id], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`参照実装が失敗（終了コード ${r.status}）: ${r.stdout.slice(0, 300)}`);
+  return JSON.parse(r.stdout);
+}
+
+/** 参照実装のモーションの値（--motion <ID> --motion-steps <N>）。 */
+export function referenceMotion(referencePath, specPath, id, steps) {
+  const r = spawnSync(referencePath, [specPath, '--motion', id, '--motion-steps', String(steps)], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  if (r.status !== 0) throw new Error(`参照実装が失敗（終了コード ${r.status}）: ${r.stdout.slice(0, 300)}`);
+  return JSON.parse(r.stdout);
+}
+
+/** モーション ID ごとの比較ステップ数: 周期の 3 倍超（ループの境目を複数回またぐ）。 */
+export function playbackSteps(motion) {
+  return 3 * motion.duration_steps + 5;
+}
+
+/**
+ * 表情・モーション再生の適合試験（ADR 0003 決定 2）。前段ゲート → 全表情・全モーションの値を参照実装と比べ、
+ * さらに再生した値を `set_params` に渡して（範囲外・NaN・未知は原子的に拒否される）frame() が参照実装の frame と一致することも見る。
+ * `tamper`（試験用）は、再生モジュールの出力を比較前に書き換える関数 `(record, caseInfo) => record`。
+ * 戻り値: `{ ok, stage, gate, cases: [{label, steps, ok, failures}] }`
+ */
+export function runPlaybackConformance(specPath, { checker, reference, tamper = null } = {}) {
+  const g = gate(specPath, checker);
+  if (!g.ok) return { ok: false, stage: 'gate', gate: g, cases: [] };
+  const specDoc = JSON.parse(readFileSync(specPath, 'utf8'));
+  const dir = mkdtempSync(join(tmpdir(), 'karakuri-playback-conformance-'));
+  const cases = [];
+  const push = (label, steps, c) => cases.push({ label, steps, ok: c.ok, failures: c.failures });
+  const framesMatch = (params) => {
+    const rf = referenceFrame(reference, specPath, params, 0, dir);
+    return compareFrames(specDoc, backendFrame(specDoc, params, 0), rf);
+  };
+  for (const e of specDoc.spec.expressions) {
+    const r = referenceExpression(reference, specPath, e.id);
+    let a = expressionRecord(specDoc, e.id);
+    if (tamper) a = tamper(structuredClone(a), { label: `expression:${e.id}`, steps: 0 });
+    push(`expression:${e.id}`, 0, comparePlayback(specDoc, 'expression', a, r));
+    push(`expression-frame:${e.id}`, 0, framesMatch(composeParams(specDoc, { expression: e.id }, 0)));
+  }
+  for (const m of specDoc.spec.motions) {
+    const n = playbackSteps(m);
+    const r = referenceMotion(reference, specPath, m.id, n);
+    let a = motionTrace(specDoc, m.id, n);
+    if (tamper) a = tamper(structuredClone(a), { label: `motion:${m.id}`, steps: n });
+    push(`motion:${m.id}`, n, comparePlayback(specDoc, 'motion', a, r));
+    // 先頭・先頭キー付近・周期の境目・周期の 2 倍の頭・最後のステップで、合成した値を set_params に渡した frame を比べる
+    const picks = [...new Set([0, 1, m.duration_steps - 1, m.duration_steps, m.duration_steps + 1, 2 * m.duration_steps, n - 1])].filter((x) => x >= 0 && x < n);
+    for (const k of picks) push(`motion-frame:${m.id}@${k}`, k, framesMatch(composeParams(specDoc, { motion: m.id }, k)));
+  }
+  return { ok: cases.every((c) => c.ok), stage: 'compare', gate: g, cases };
+}
+
 function main(argv) {
   const specPath = argv[0];
   const opt = { extraParams: [], steps: [0, 1, 5] };
@@ -246,7 +303,13 @@ function main(argv) {
     for (const f of c.failures) console.log(`  ${formatFailure(f)}`);
   }
   console.log(phys.ok ? `物理の適合試験 合格（${phys.cases.length} ケース）` : '物理の適合試験 不合格');
-  return res.ok && phys.ok ? 0 : 1;
+  const play = runPlaybackConformance(specPath, opt);
+  for (const c of play.cases) {
+    console.log(`${c.ok ? '合格' : '不合格'}: 再生 ${c.label} ステップ数=${c.steps}`);
+    for (const f of c.failures) console.log(`  ${formatFailure(f)}`);
+  }
+  console.log(play.ok ? `再生の適合試験 合格（${play.cases.length} ケース）` : '再生の適合試験 不合格');
+  return res.ok && phys.ok && play.ok ? 0 : 1;
 }
 
 function usage() {

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as backend from './karakuri-backend.mjs';
+import { composeParams, expressionValues, motionValues, trackValueAt } from './karakuri-playback.mjs';
 import { canonicalFloat, canonicalString, compareUtf8, createBackend, frame, load, set_params, sha256Hex, specDigest, step } from './karakuri-backend.mjs';
 
 const [samplePath, referencePath, tiebreakPath] = process.argv.slice(2);
@@ -183,11 +184,11 @@ test('load: 形式・版の不一致（UnsupportedFormat / UnsupportedVersion）
     s.format = f;
     expectLoad(load(s, sampleAssets()), 'UnsupportedFormat');
   }
-  for (const v of [1, 3, 99, '2', null]) {
+  for (const v of [1, 2, 4, 99, '3', null]) {
     const s = clone(SAMPLE);
     s.version = v;
     const e = expectLoad(load(s, sampleAssets()), 'UnsupportedVersion');
-    assert.equal(e.expected, '2');
+    assert.equal(e.expected, '3');
   }
   expectLoad(load(null, sampleAssets()), 'InvalidSpec');
   expectLoad(load([], sampleAssets()), 'InvalidSpec');
@@ -546,6 +547,8 @@ function evalSpec(mutate) {
     ];
     s.input_mappings = [];
     s.physics = [];
+    s.expressions = [];
+    s.motions = [];
     s.invariants.order_invariants = [];
     s.deformers = [
       {
@@ -947,5 +950,131 @@ if (referencePath) {
     }
   });
 }
+
+// ---- 段 3-2: 表情・モーション（ADR 0003 決定 2。load の規則・再生モジュール・set_params への接続） ----------------
+
+test('playback: load は表情・モーションの規則違反を InvalidSpec で拒否する（チェッカと同じ規則）', () => {
+  const cases = {
+    '表情 ID が重複': (s) => { s.expressions[1].id = s.expressions[0].id; },
+    '表情が未知のパラメータを指す': (s) => { s.expressions[0].values[0].param_id = 'nope'; },
+    '表情の値の並びが昇順でない': (s) => { s.expressions[0].values.reverse(); },
+    '表情の param_id が重複': (s) => { s.expressions[0].values[1].param_id = s.expressions[0].values[0].param_id; },
+    '表情の値が範囲外': (s) => { s.expressions[1].values[0].value = 99; },
+    '表情が物理の駆動先を指す': (s) => { s.expressions[0].values.push({ param_id: 'hair_sway', value: 0 }); s.expressions[0].values.sort((a, b) => (a.param_id < b.param_id ? -1 : 1)); },
+    'モーション ID が重複': (s) => { s.motions[1].id = s.motions[0].id; },
+    'モーションの duration_steps が 0': (s) => { s.motions[0].duration_steps = 0; },
+    'トラックが未知のパラメータを指す': (s) => { s.motions[0].tracks[0].param_id = 'nope'; },
+    'トラックの param_id が重複': (s) => { s.motions[0].tracks[1].param_id = s.motions[0].tracks[0].param_id; },
+    'トラックが物理の駆動先を指す': (s) => { s.motions[0].tracks[0].param_id = 'hair_sway'; },
+    'キーが 1 個': (s) => { s.motions[1].tracks[0].keys.length = 1; },
+    'キーの step が昇順でない': (s) => { s.motions[0].tracks[0].keys[1].step = 0; },
+    'キーの step が duration_steps 超過': (s) => { s.motions[1].tracks[0].keys[1].step = 31; },
+    'キーの step が負': (s) => { s.motions[0].tracks[0].keys[0].step = -1; },
+    'キーの値が範囲外': (s) => { s.motions[1].tracks[0].keys[0].value = -99; },
+  };
+  for (const [name, mutate] of Object.entries(cases)) {
+    const spec = signed((s) => mutate(s));
+    const r = load(spec, sampleAssets());
+    assert.equal(r.ok, false, name);
+    expectLoad(r, 'InvalidSpec');
+  }
+  // 欄の型違い・余分な欄（スキーマ）も InvalidSpec
+  const typed = clone(SAMPLE);
+  typed.spec.motions[0].loop = 'yes';
+  expectLoad(load(typed, sampleAssets()), 'InvalidSpec');
+  const extra = clone(SAMPLE);
+  extra.spec.expressions[0].extra = 1;
+  expectLoad(load(extra, sampleAssets()), 'InvalidSpec');
+});
+
+test('playback: 補間・保持・ループの値（手計算）', () => {
+  const doc = SAMPLE;
+  // nod head_yaw: (0,0)(10,15)(40,0)。loop, duration 40
+  const yaw = (n) => motionValues(doc, 'nod', n).head_yaw;
+  assert.equal(yaw(0), 0);
+  assert.equal(yaw(4), 6);
+  assert.equal(yaw(10), 15);
+  assert.equal(yaw(25), 7.5);
+  assert.equal(yaw(39), 0.5);
+  assert.equal(yaw(40), 0); // 周期の頭へ戻る（n == duration_steps はループでは 0 と同じ。キー step 40 の値 0 とも一致するが到達はしない）
+  assert.equal(yaw(50), 15);
+  assert.equal(yaw(120), 0); // 3 周期の頭
+  // eye_open: 先頭キー (5,1.0) より前は先頭値を保つ。最終キー (25,1.0) より後は最終値を保つ
+  const eye = (n) => motionValues(doc, 'nod', n).eye_open;
+  assert.equal(eye(0), 1);
+  assert.equal(eye(5), 1);
+  assert.equal(eye(15), 0);
+  assert.equal(eye(30), 1);
+  assert.equal(eye(39), 1);
+  // sweep: ループなし。duration_steps（30）に到達し、それ以降は最終値を保つ
+  const sw = (n) => motionValues(doc, 'sweep', n).head_yaw;
+  assert.equal(sw(0), -20);
+  assert.equal(sw(15), 0);
+  assert.equal(sw(30), 20);
+  assert.equal(sw(31), 20);
+  assert.equal(sw(100000), 20);
+  // 区間の値は v0 + (v1 - v0) * (to_float(s - s0) / to_float(s1 - s0))
+  const keys = [{ step: 2, value: 0.1 }, { step: 5, value: 0.7 }];
+  assert.equal(trackValueAt(keys, 3), 0.1 + (0.7 - 0.1) * (1 / 3));
+  assert.deepEqual(expressionValues(doc, 'sleepy'), { eye_open: 0.2, head_yaw: -5 });
+  assert.throws(() => motionValues(doc, 'nope', 0));
+  assert.throws(() => motionValues(doc, 'nod', -1));
+  assert.throws(() => motionValues(doc, 'nod', 1.5));
+  assert.throws(() => expressionValues(doc, 'nope'));
+});
+
+test('playback: 駆動の優先順位 既定値 < 表情 < 入力 < モーション。物理の駆動先は出さない', () => {
+  const doc = SAMPLE;
+  const base = composeParams(doc, {}, 0);
+  assert.deepEqual(base, { eye_open: 1, head_yaw: 0 }); // hair_sway は物理の駆動先なので無い
+  const ex = composeParams(doc, { expression: 'sleepy' }, 0);
+  assert.deepEqual(ex, { eye_open: 0.2, head_yaw: -5 });
+  const inp = composeParams(doc, { expression: 'sleepy', inputs: { head_yaw: 12 } }, 0);
+  assert.deepEqual(inp, { eye_open: 0.2, head_yaw: 12 });
+  const mo = composeParams(doc, { expression: 'sleepy', inputs: { head_yaw: 12 }, motion: 'nod' }, 10);
+  assert.deepEqual(mo, { eye_open: 0.5, head_yaw: 15 }); // モーションが表情・入力を上書きする。eye_open は step 10 で 1.0→0.0 の中点
+  // モーションが触れないパラメータは下の層の値のまま
+  const sweepOnly = composeParams(doc, { expression: 'sleepy', motion: 'sweep' }, 15);
+  assert.deepEqual(sweepOnly, { eye_open: 0.2, head_yaw: 0 });
+  for (const k of Object.keys(mo)) assert.notEqual(k, 'hair_sway');
+});
+
+test('playback: 再生した値は set_params に通り frame に反映される。不正な値は原子的に拒否される', () => {
+  const h = loaded(SAMPLE);
+  for (let n = 0; n < 130; n += 7) {
+    const params = composeParams(SAMPLE, { expression: 'calm', motion: 'nod' }, n);
+    const r = set_params(h, params);
+    assert.ok(r.ok, `n=${n}: ${JSON.stringify(r.error)}`);
+    assert.ok(step(h, 0.016).ok);
+  }
+  assert.deepEqual(h.rejection_log, []);
+  // 再生側の取り違え（範囲外・NaN・未知・物理の駆動先）は set_params が全件拒否し、状態を変えない
+  const before = JSON.stringify(frame(h).value);
+  for (const bad of [{ head_yaw: 31 }, { eye_open: NaN }, { nope: 0 }, { hair_sway: 0 }, { head_yaw: 5, eye_open: 2 }]) {
+    expectErr(set_params(h, bad), 'ParamError', 'ParamViolations');
+    assert.equal(JSON.stringify(frame(h).value), before);
+  }
+});
+
+test('playback: 表情の param_id の昇順は UTF-8 バイト辞書順で判定する（U+E000 < U+10000。UTF-16 順では逆）', () => {
+  const lo = '\uE000';
+  const hi = '\u{10000}';
+  assert.ok(lo > hi, 'UTF-16 コード単位順では逆転する前提');
+  const make = (order) => signed((s) => {
+    for (const id of [lo, hi]) s.parameters.push({ default: 0, id, max: 1, min: -1, type: 'Float', unit: 'ratio' });
+    s.expressions = [{ id: 'u', values: order.map((param_id) => ({ param_id, value: 0 })) }];
+  });
+  assert.ok(load(make([lo, hi]), sampleAssets()).ok);
+  expectLoad(load(make([hi, lo]), sampleAssets()), 'InvalidSpec');
+});
+
+test('load: v2 の仕様は UnsupportedVersion（expected "3"）で拒否する。移行は書き出し器の再実行', () => {
+  const v2 = clone(SAMPLE);
+  v2.version = 2;
+  delete v2.spec.expressions;
+  delete v2.spec.motions;
+  const e = expectLoad(load(v2, sampleAssets()), 'UnsupportedVersion');
+  assert.equal(e.expected, '3');
+});
 
 console.log(`browser backend: ${passed} tests passed`);

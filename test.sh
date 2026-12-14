@@ -1,5 +1,5 @@
 #!/bin/sh
-# Karakuri 段1〜3-1 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込み・ブラウザバックエンド境界・適合試験・WebGL2 レンダラとプレビューのテスト。
+# Karakuri 段1〜3-2 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込み・ブラウザバックエンド境界・適合試験・WebGL2 レンダラとプレビューのテスト。
 # sigil が PATH にある前提（CI では版固定で build する）。
 set -eu
 cd "$(dirname "$0")"
@@ -30,18 +30,18 @@ resign_spec() {
   printf '%s' "$body" | sed "s/^{/{\"digest\":\"$new_digest\",/" > "$out_file"
 }
 
-# 3. v2 書き出しの決定性: 2回書き出して完全一致（同じ JSON とダイジェスト）
+# 3. v3 書き出しの決定性: 2回書き出して完全一致（同じ JSON とダイジェスト）
 "$exporter" > "$tmp/sample1.json"
 "$exporter" > "$tmp/sample2.json"
 cmp -s "$tmp/sample1.json" "$tmp/sample2.json"
 grep -q '"format":"karakuri-spec"' "$tmp/sample1.json"
-grep -q '"version":2' "$tmp/sample1.json"
+grep -q '"version":3' "$tmp/sample1.json"
 grep -q '"digest":"[0-9a-f]\{64\}"' "$tmp/sample1.json"
 grep -q '"conformance":{"reference_impl":' "$tmp/sample1.json"
 grep -q '"step_dt":0.016' "$tmp/sample1.json"
 grep -q '"uvs":\[' "$tmp/sample1.json"
 grep -q '"opacity":1.0' "$tmp/sample1.json"
-echo "ok: deterministic v2 export"
+echo "ok: deterministic v3 export"
 
 # 4. 正常系: 終了コード0、verdict=verified（検証済み）、未検証の範囲あり明示、カバレッジ記録
 out=$("$checker" "$tmp/sample1.json")
@@ -50,14 +50,14 @@ echo "$out" | grep -q '"verdict":"verified"'
 echo "$out" | grep -q '"verdict_ja":"検証済み"'
 echo "$out" | grep -q '"has_unverified_scope":true'
 echo "$out" | grep -q '未検証の範囲あり'
-echo "$out" | grep -q '"parameter_points_checked":45'
+echo "$out" | grep -q '"parameter_points_checked":149'
 echo "$out" | grep -q '"random_seed":42'
 echo "$out" | grep -q '"counterexamples":\[\]'
 echo "$out" | grep -q '"id":"conformance","reason":[^}]*"verdict":"verified"'
 echo "$out" | grep -q '"id":"step_dt","reason":[^}]*"verdict":"verified"'
 echo "$out" | grep -q '"id":"mesh_uvs","reason":[^}]*"verdict":"verified"'
 echo "$out" | grep -q '"id":"part_opacity","reason":[^}]*"verdict":"verified"'
-echo "ok: valid v2 sample spec (exit 0)"
+echo "ok: valid v3 sample spec (exit 0)"
 
 # 5. 壊した仕様: 終了コード1、verdict=counterexample（反例あり）、想定した検査IDと反例種別
 expect_counterexample() {
@@ -104,6 +104,24 @@ expect_counterexample physics_dt_mismatch step_dt step_dt
 expect_counterexample mesh_uv_mismatch mesh_uvs mesh_uv
 expect_counterexample part_opacity_out_of_range part_opacity part_opacity
 expect_counterexample part_opacity_negative part_opacity part_opacity
+# 段3-2: 表情・モーション（ADR 0003 決定 2）の静的検査
+expect_counterexample expression_id_dup expressions expression_id
+expect_counterexample expression_param_unknown expressions expression_param_unknown
+expect_counterexample expression_param_order expressions expression_param_order
+expect_counterexample expression_param_duplicate expressions expression_param_order
+expect_counterexample expression_value_range expressions expression_value_range
+expect_counterexample expression_param_driven expressions expression_param_driven
+expect_counterexample motion_id_dup motions motion_id
+expect_counterexample motion_duration motions motion_duration
+expect_counterexample motion_track_unknown_param motions motion_track_unknown_param
+expect_counterexample motion_track_duplicate motions motion_track_duplicate
+expect_counterexample motion_track_driven motions motion_track_driven
+expect_counterexample motion_key_count motions motion_key_count
+expect_counterexample motion_key_step_order motions motion_key_step_order
+expect_counterexample motion_key_step_duplicate motions motion_key_step_order
+expect_counterexample motion_key_step_range motions motion_key_step_range
+expect_counterexample motion_key_step_negative motions motion_key_step_range
+expect_counterexample motion_key_value_range motions motion_key_value_range
 
 # 6. 反例の再現記録と決定性（パラメータ値・物理の入力列/初期状態/dt/ステップ番号）
 set +e
@@ -158,12 +176,24 @@ printf '{broken json' > "$tmp/broken.json"
 expect_unverified broken_json "$tmp/broken.json" "JSONとして読めない"
 
 # 7d. v1 仕様の拒否（版不一致、終了コード2）
-sed 's/"version":2}$/"version":1}/' "$tmp/sample1.json" > "$tmp/v1_raw.json"
+sed 's/"version":3}$/"version":1}/' "$tmp/sample1.json" > "$tmp/v1_raw.json"
 resign_spec "$tmp/v1_raw.json" "$tmp/v1_spec.json"
 expect_unverified v1_rejected "$tmp/v1_spec.json" "版不一致"
 
+# 7d1. v2 仕様の拒否（段3-2 で版 3 へ一度だけ上げた。v2 は読まない。移行は書き出し器の再実行）
+sed 's/"version":3}$/"version":2}/' "$tmp/sample1.json" > "$tmp/v2_raw.json"
+resign_spec "$tmp/v2_raw.json" "$tmp/v2_spec.json"
+expect_unverified v2_rejected "$tmp/v2_spec.json" "版不一致"
+set +e
+out_v2=$("$reference" "$tmp/v2_spec.json")
+code_v2=$?
+set -e
+if [ "$code_v2" -ne 2 ]; then echo "NG: 参照実装は v2 を終了コード 2 で拒否するはずが $code_v2"; exit 1; fi
+echo "$out_v2" | grep -q '"error":"UnsupportedVersion"'
+echo "$out_v2" | grep -q '版不一致'
+
 # 7d2. 非対応の版番号（99）
-sed 's/"version":2}$/"version":99}/' "$tmp/sample1.json" > "$tmp/bad_version.json"
+sed 's/"version":3}$/"version":99}/' "$tmp/sample1.json" > "$tmp/bad_version.json"
 expect_unverified bad_version "$tmp/bad_version.json" "版不一致"
 
 # 7e. 存在しないファイル
@@ -209,7 +239,7 @@ set +e
 out_ov=$("$checker" "$tmp/deform_overflow.json")
 set -e
 echo "$out_ov" | grep -q '"id":"param_ranges","reason":[^}]*"verdict":"verified"'
-echo "$out_ov" | grep -q '"parameter_points_checked":45'
+echo "$out_ov" | grep -q '"parameter_points_checked":149'
 echo "ok: deform_overflow preserves completed static checks and coverage"
 
 # 8e. 伸び率反例を検出した後に物理で非有限が発生しても、反例・静的検査・未検証項目・カバレッジを保持する
@@ -227,7 +257,7 @@ echo "$out_sp" | grep -q '"verdict":"counterexample"'
 echo "$out_sp" | grep -q '"kind":"stretch_ratio"'
 echo "$out_sp" | grep -q '"id":"param_ranges","reason":[^}]*"verdict":"verified"'
 echo "$out_sp" | grep -q '"id":"physics_limits","reason":[^}]*"verdict":"unverified"'
-echo "$out_sp" | grep -q '"parameter_points_checked":45'
+echo "$out_sp" | grep -q '"parameter_points_checked":149'
 echo "$out_sp" | grep -q '物理積分の状態が非有限'
 echo "ok: stretch_and_physics_overflow preserves counterexample and unverified physics"
 
@@ -394,6 +424,41 @@ for v in physics_target_duplicate physics_target_is_input physics_displacement_r
   echo "$out" | grep -q '"error":"InvalidSpec"'
 done
 echo "ok: reference physics trace (--steps / --sequence)"
+
+# 段3-2 Sigil 参照実装の表情・モーションの値（--expression / --motion --motion-steps）。決定的で、不正な指定・仕様は閉じて拒否する
+"$reference" "$tmp/sample1.json" --expression sleepy > "$tmp/ref_expr1.json"
+"$reference" "$tmp/sample1.json" --expression sleepy > "$tmp/ref_expr2.json"
+cmp -s "$tmp/ref_expr1.json" "$tmp/ref_expr2.json" || { echo "NG: 表情の値が決定的でない"; exit 1; }
+grep -q '"format":"karakuri-expression"' "$tmp/ref_expr1.json"
+grep -q '"expression_id":"sleepy"' "$tmp/ref_expr1.json"
+grep -q '{"param_id":"eye_open","value":0.2000000000' "$tmp/ref_expr1.json"
+grep -q '{"param_id":"head_yaw","value":-5.0}' "$tmp/ref_expr1.json"
+"$reference" "$tmp/sample1.json" --motion nod --motion-steps 125 > "$tmp/ref_mot1.json"
+"$reference" "$tmp/sample1.json" --motion nod --motion-steps 125 > "$tmp/ref_mot2.json"
+cmp -s "$tmp/ref_mot1.json" "$tmp/ref_mot2.json" || { echo "NG: モーションの値が決定的でない"; exit 1; }
+grep -q '"format":"karakuri-motion-trace"' "$tmp/ref_mot1.json"
+grep -q '"motion_id":"nod"' "$tmp/ref_mot1.json"
+grep -q '"step_count":125' "$tmp/ref_mot1.json"
+# ループ: nod は duration_steps 40 の周期で head_yaw が 0 に戻る（n = 40・80・120）。ループなしの sweep は最後の値を保つ
+"$reference" "$tmp/sample1.json" --motion sweep --motion-steps 40 | grep -q '"head_yaw"'
+for bad in "--expression nope" "--motion nope --motion-steps 3" "--motion nod" "--motion-steps 3" "--motion nod --motion-steps 0" "--motion nod --motion-steps x" "--expression sleepy --motion nod --motion-steps 3" "--expression sleepy --steps 3" "--motion nod --motion-steps 3 --step-count 1" "--expression sleepy --expression calm" "--expression sleepy --params x.json"; do
+  set +e
+  # shellcheck disable=SC2086
+  out=$("$reference" "$tmp/sample1.json" $bad)
+  code=$?
+  set -e
+  if [ "$code" -ne 2 ]; then echo "NG: 参照実装 $bad は終了コード 2 のはずが $code"; exit 1; fi
+  echo "$out" | grep -q '"error":"UsageError"'
+done
+for v in expression_param_unknown expression_value_range motion_key_step_order motion_duration motion_track_driven; do
+  set +e
+  out=$("$reference" "$tmp/$v.json" --motion nod --motion-steps 3)
+  code=$?
+  set -e
+  if [ "$code" -ne 2 ]; then echo "NG: 参照実装 $v の --motion は終了コード 2 のはずが $code"; exit 1; fi
+  echo "$out" | grep -q '"error":"InvalidSpec"'
+done
+echo "ok: reference expression / motion values (--expression / --motion)"
 
 # 段2-2 PSD 取り込みツール（Python 3 標準ライブラリのみ）
 python3 tools/test_psd_import.py

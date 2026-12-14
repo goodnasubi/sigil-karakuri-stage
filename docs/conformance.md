@@ -34,7 +34,7 @@ node browser/run_conformance.mjs <spec.json> --checker <チェッカ> --referenc
 | `a` または `r` が非有限（`NaN`・`±Infinity`）・数値でない | 許容誤差に関わらず無条件で不合格 |
 | `commands` の列の順序（タイブレーク規則を含む）・件数 | 完全一致（インデックスごとに `part_id` が一致すること） |
 | `part_id`・`asset_id`・`asset_sha256`・`triangles`・`spec_digest`・`step_count`・`opacity`・`uvs`、欄の集合 | 完全一致（`opacity`・`uvs` は仕様からそのまま写る値で、許容誤差の対象にしない） |
-| `tolerances.parameter_value` | **使わない**（比較対象が無い） |
+| `tolerances.parameter_value` | `frame` の比較では使わない。**再生の適合**（§7）が使う |
 | `tolerances.physics_output` | **物理の適合**（§6）が使う。`frame` の比較には使わない |
 
 不合格の出力は、パーツ・欄・実測値・参照値・許容誤差（上限 `abs + rel * |r|`）を 1 行ずつ示す（`formatFailure`）。
@@ -50,6 +50,15 @@ node browser/run_conformance.mjs <spec.json> --checker <チェッカ> --referenc
 - 入力値・ステップ番号・件数・物理 ID・`step_count`・`sequence`・`spec_digest`・欄の集合・**飽和記録（ステップ・物理 ID・上限の種別）**は完全一致。
 - `frame` の比較は、物理のある仕様では `step 0` だけ（駆動先は `set_params` で設定できない）。`step > 0` の描画は、積分記録から求めた駆動先の値で参照実装が作った `frame` とバックエンドの `frame` を比べる `frame:<列>` ケースで見る。ハーネスは駆動先パラメータを `set_params` の組から除く。
 - 意図的破壊（`browser/test_conformance.mjs`）: 許容誤差の超過・飽和順序の入れ替え・NaN/Infinity・飽和記録や入力値の不一致は不合格。チェッカの上限検査の反例と実行部の最初の飽和が、同じステップ・同じ上限で起きることも試験で固定する。
+
+## 7. 表情・モーション再生の適合（段 3-2）
+
+`runPlaybackConformance`（`browser/run_conformance.mjs`）は、前段ゲート（チェッカ `verified`）を通った仕様について、参照実装の再生値（`--expression <ID>`、`--motion <ID> --motion-steps <N>`）と再生モジュール（`browser/karakuri-playback.mjs`）の値を `comparePlayback` で比べる。
+
+- 許容誤差は `tolerances.parameter_value` だけ（`|a - r| <= abs + rel * |r|`。非有限は無条件で不合格）。形式・版・`spec_digest`・ID・`param_id` の並び・`step_count`・値の個数・欄の集合は完全一致。
+- ステップ: モーションごとに `3 * duration_steps + 5` ステップ（ループの境目を 3 回以上またぐ。`step == duration_steps`・先頭キー前・最終キー後を含む）。
+- 再生した値を合成し（`composeParams`）、バックエンドの `set_params` に渡した `frame` が、同じ値を参照実装の `--params` に渡した `frame` と一致することも見る（先頭・先頭キー付近・周期の境目・周期 2 倍の頭・最後）。
+- 意図的破壊（`browser/test_conformance.mjs`）: 許容誤差の超過・NaN/Infinity・ループの剰余の誤り・1 ステップのずれ・保持の誤り・値やトラックの欠け・ID・版・`spec_digest` の食い違い・余分な欄は不合格。
 
 ## 3. 意図的破壊ケース（`browser/test_conformance.mjs`）
 

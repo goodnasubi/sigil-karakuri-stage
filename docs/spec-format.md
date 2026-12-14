@@ -1,6 +1,6 @@
 # Karakuri 仕様一覧 JSON 形式（`karakuri-spec`）
 
-ADR 0001（決定 1〜3）および ADR 0002（決定 3・4）に基づき、Sigil の動き仕様モジュール（正本）から決定的に書き出す機械可読な仕様一覧 JSON の形式（現行 `version: 2`）、仕様チェッカの入出力・終了コード、および Sigil 参照実装の出力形式を定義する。
+ADR 0001（決定 1〜3）および ADR 0002（決定 3・4）に基づき、Sigil の動き仕様モジュール（正本）から決定的に書き出す機械可読な仕様一覧 JSON の形式（現行 `version: 3`）、仕様チェッカの入出力・終了コード、および Sigil 参照実装の出力形式を定義する。
 
 ## 1. トップレベル構造と版番号
 
@@ -11,14 +11,14 @@ ADR 0001（決定 1〜3）および ADR 0002（決定 3・4）に基づき、Sig
   "digest": "<64文字小文字16進のSHA-256>",
   "format": "karakuri-spec",
   "spec": { ... },
-  "version": 2
+  "version": 3
 }
 ```
 
 | 欄 | 型 | 説明 |
 |---|---|---|
 | `format` | `String` | 固定値 `"karakuri-spec"` |
-| `version` | `Int` | 形式の版番号（現行 `2`） |
+| `version` | `Int` | 形式の版番号（現行 `3`） |
 | `digest` | `String` | `digest` 欄を除いた正規 JSON の SHA-256（64 文字小文字 16 進数） |
 | `spec` | `Object` | 動き仕様本体（§3） |
 
@@ -26,11 +26,12 @@ ADR 0001（決定 1〜3）および ADR 0002（決定 3・4）に基づき、Sig
 
 - 後方互換性を壊す変更（必須欄の追加・削除、型や意味の変更、デフォーマ評価式・物理積分法・伸び率定義の変更、ダイジェスト計算対象の変更）を行うときは `version` を 1 上げる。
 - `version: 2` では、`spec.conformance` 節、`spec.step_dt`、`meshes[].uvs`、`parts[].opacity` を必須欄として追加した。`version: 1` は黙って拡張・変換しない。
-- チェッカおよび参照実装は既知の `format`（`"karakuri-spec"`）と対応する `version`（現行 `2`）だけを受け付ける。`version: 1` を含む未知の形式・版は通さず「未検証」（理由: 版不一致、終了コード 2）として拒否する。
+- `version: 3`（段 3-2。ADR 0003 決定 2・5）では、`spec.expressions`・`spec.motions` を必須欄として追加した（空配列は可）。物理（3-1）は v2 のまま入れ、版は上げなかった。口パク・顔追従は既存の `input_mappings` と入力名で表すので、これ以降の段で版を再度上げない。**v2 は黙って拡張・変換しない**（読み込みは `UnsupportedVersion`、チェッカは未検証）。移行は書き出し器（Sigil の仕様モジュール）の再実行で、`expressions`・`motions` を宣言した v3 を出し直す。
+- チェッカおよび参照実装は既知の `format`（`"karakuri-spec"`）と対応する `version`（現行 `3`）だけを受け付ける。`version: 1`・`version: 2` を含む未知の形式・版は通さず「未検証」（理由: 版不一致、終了コード 2）として拒否する。
 
 ## 2. SHA-256 ダイジェストの対象範囲と計算方法
 
-1. **対象範囲**: `digest` 欄を除いたトップレベルオブジェクト `{"format":"karakuri-spec","spec":{...},"version":2}`。`spec.conformance` 節・`spec.step_dt`・`meshes[].uvs`・`parts[].opacity` を含む `spec` 全体がダイジェスト計算対象である。
+1. **対象範囲**: `digest` 欄を除いたトップレベルオブジェクト `{"format":"karakuri-spec","spec":{...},"version":3}`。`spec.conformance` 節・`spec.step_dt`・`meshes[].uvs`・`parts[].opacity` を含む `spec` 全体がダイジェスト計算対象である。
 2. **決定的正規化**:
    - 空白・改行を入れない（compact JSON）。
    - すべての JSON オブジェクトのキーを UTF-8 バイト辞書順に並べる（`format` < `spec` < `version`、および `spec` 内部の全オブジェクトも再帰的に辞書順）。
@@ -52,6 +53,8 @@ ADR 0001（決定 1〜3）および ADR 0002（決定 3・4）に基づき、Sig
 | `meshes` | `Array<Mesh>` | 必須 | メッシュ（頂点・UV・三角形）一覧 |
 | `deformers` | `Array<Deformer>` | 必須 | デフォーマ木（`transform` / `warp`）一覧 |
 | `parts` | `Array<Part>` | 必須 | パーツ（素材・メッシュ・デフォーマ・描画順・不透明度）一覧 |
+| `expressions` | `Array<Expression>` | 必須（v3） | 表情（パラメータ値の組）一覧。空可。§3.7a |
+| `motions` | `Array<Motion>` | 必須（v3） | モーション（ステップ番号でキーを打つトラック）一覧。空可。§3.7a |
 | `step_dt` | `Float` | 必須 | 共通の固定時間刻み（有限かつ `> 0.0`、`physics: []` でも必須） |
 | `physics` | `Array<Physics>` | 必須 | 減衰付きバネ物理の一覧（全要素で `dt == spec.step_dt`） |
 | `invariants` | `Invariants` | 必須 | 破綻条件（伸び率上限・重なり順不変条件） |
@@ -144,16 +147,37 @@ v1 の形式をそのまま継承する。
 - **物理記録の定義（ADR 0003 決定 5・1 の範囲）**: ステップごとの物理の記録は、飽和の記録（`physics_log`）と、各物理の現在の状態（入力・位置・速度・加速度。`physics_state`）で構成する。`FrameDrawList` に速度・加速度が現れないので、決定 1 の物理出力（変位・速度・加速度）を適合で比べるには状態の読み出しが要る。`physics_state` は読み取り専用で、呼び出しの名前・型は増やさない。
 - **物理記録の上限**: `physics_log` は最大 1024 件で古い順に落とす。`seq` は落ちても通し番号のままなので、適合は `seq` から落ちた件数と飽和の総数を求め、保持している範囲を完全一致で比べ、総数も参照実装と照合する。
 
-#### 3-2 へ送る事項（レビュー注記 3。3-1 では修正せず注記・予告のみ）
-
-モーションの `keys` の最初のステップが 0 でない場合の扱い、ループ時の `step == duration_steps` の意味は、モーションを導入する 3-2 の v3 で決める。3-1 は物理の積分だけを扱う。
-
 #### 安定性条件（静的検査）
 
 半陰的オイラー法 $v_{n+1} = v_n + \Delta t \cdot a_n,\; x_{n+1} = x_n + \Delta t \cdot v_{n+1},\; a_n = (-k x_n - c v_n + g u_n)/m$ の線形安定性（$\omega_0^2 = k/m,\; \gamma = c/m$）:
 
 - $\gamma \Delta t < 2$
 - $\omega_0^2 \Delta t^2 + 2 \gamma \Delta t < 4$
+
+### 3.7a `expressions[]` と `motions[]`（段 3-2。ADR 0003 決定 2）
+
+宣言は**ステップ番号**で打つ（秒ではない。`spec.step_dt` で時間に直す）。再生は `(仕様, ステップ番号 n)` だけで決まる純関数で、状態を持たない。再生は境界（`load` / `set_params` / `step` / `frame`）の**外側**が行い、毎ステップ計算した値を `set_params` に渡す（境界に `play_motion` などは足さない。呼び出しの名前・型は変えない）。
+
+- `expressions[]`: `{ "id": String, "values": Array<{ "param_id": String, "value": Float }> }`
+  - `id`: 空不可・表情の中で一意。
+  - `values[]`: `param_id` は `parameters` に存在し、**昇順（UTF-8 バイト辞書順）で重複なし**（重複は昇順違反としても現れる）。`value` は有限で、そのパラメータの宣言範囲 `[min, max]` 内。
+- `motions[]`: `{ "id": String, "loop": Bool, "duration_steps": Int, "tracks": Array<{ "param_id": String, "keys": Array<{ "step": Int, "value": Float }> }> }`
+  - `id`: 空不可・モーションの中で一意。`duration_steps >= 1`。
+  - `tracks[]`: `param_id` は `parameters` に存在し、トラックの中で重複しない。トラックの並びは宣言順（出力もこの順）。
+  - `keys[]`: **2 点以上**、`step` は**狭義単調増加**で `0 <= step <= duration_steps`、`value` は有限でパラメータの宣言範囲内。
+- **物理の駆動先は排他**: 表情・モーションのどちらも、物理の `target_param_id` を駆動できない（反例 `expression_param_driven` / `motion_track_driven`。ロードでも `InvalidSpec`）。
+- **静的検査の反例種別**（検査 ID `expressions` / `motions`）: `expression_id`、`expression_param_unknown`、`expression_param_order`、`expression_value_range`、`expression_param_driven`、`motion_id`、`motion_duration`、`motion_track_duplicate`、`motion_track_unknown_param`、`motion_track_driven`、`motion_key_count`、`motion_key_step_range`、`motion_key_step_order`、`motion_key_value_range`。`duration_steps < 1` のモーションはキーの `step` の範囲も満たせないため `motion_duration` と `motion_key_step_range` が同時に出る。
+
+#### 再生の意味（決定的な純関数）
+
+- **表情**: `values` をそのまま返す（`param_id` 昇順）。
+- **モーション**（ステップ `n >= 0`）: 局所ステップ `s = loop ? n % duration_steps : n`。各トラックの値は
+  - `s <= 先頭キーの step` → 先頭キーの値を保つ（**先頭キーの `step` が 0 でない場合の決定**。補外しない）。
+  - `s >= 最終キーの step` → 最終キーの値を保つ（最終キーが `duration_steps` より前でも同じ。補外しない）。
+  - それ以外はキー `a`・`b`（`a.step <= s < b.step`）の区分線形補間 `a.value + (b.value - a.value) * (to_float(s - a.step) / to_float(b.step - a.step))`。この式と演算順は参照実装・再生モジュールで同じ。
+- **`step == duration_steps` の意味（決定）**: `loop == true` では `n % duration_steps` が `duration_steps` になることはなく、**`s == duration_steps` には到達しない**（周期の頭 `s = 0` に戻る）。`step == duration_steps` のキーは、直前の区間の補間の終点としてだけ効き、ループの継ぎ目（最終値から先頭値）は補間せず**跳ぶ**。継ぎ目を滑らかにしたいときは、先頭キーの値を最終キーの値に合わせて宣言する。`loop == false` では `n >= duration_steps` で最終値（`step == duration_steps` のキーがあればその値）に到達し、以降それを保つ。
+- **駆動の優先順位**: 同じパラメータに複数の駆動があるときは、既定値 < 表情 < 入力写像 < モーションの順で**上書き**する（加算・重み付き合成・遷移のブレンドは段 3 では扱わない）。物理の駆動先はどの駆動にも含めない。入力写像の評価そのものは 3-3。
+- **適合**: 参照実装（`--expression` / `--motion … --motion-steps`、§5）と再生モジュール（`browser/karakuri-playback.mjs`）の値は `conformance.tolerances.parameter_value` の内側で一致させる（[conformance.md](conformance.md)）。
 
 ### 3.8 `invariants`
 
@@ -191,7 +215,7 @@ v1 の形式をそのまま継承する。
 |---|---|---|---|
 | `"verified"` | `"検証済み"` | `0` | 静的検査・全域検査が完了し、反例が 0 件（`has_unverified_scope: true` と未検証範囲を必ず明示） |
 | `"counterexample"` | `"反例あり"` | `1` | 静的検査または全域検査で 1 件以上の違反を検出（再現可能な `counterexamples` を記録） |
-| `"unverified"` | `"未検証"` | `2` | 入力破損、ファイル読込・JSON パース失敗、版不一致（v1 含む）、ダイジェスト不一致、または検査未完了（`reason` を明示） |
+| `"unverified"` | `"未検証"` | `2` | 入力破損、ファイル読込・JSON パース失敗、版不一致（v1・v2 含む）、ダイジェスト不一致、または検査未完了（`reason` を明示） |
 
 ### 反例の再現形式
 
@@ -204,7 +228,9 @@ v1 の形式をそのまま継承する。
 
 段 3-1 追補: `--steps N [--sequence step_max|step_min|impulse_max|oscillate_full|ramp]`（既定 `step_max`）を付けると、`FrameDrawList` ではなく**積分記録**を出す。出力は `{"format":"karakuri-physics-trace","physics":[{"id":…,"steps":[{"acc","input","pos","step","vel"}…]}…],"saturations":[{"limit","physics_id","step"}…],"sequence":…,"spec_digest":…,"step_count":N,"version":1}`。入力列は 4 規定列と `ramp`（`u_min + (u_max - u_min) * ((step % 100) / 99)`）。`--steps` は `--params`・`--step-count`（値が 0 でも）と併用できず、`--steps`・`--sequence` の重複指定も不可、`--sequence` は `--steps` が必要・未知の列は使い方の誤りで終了コード 2。不正な物理（駆動先重複・入力==駆動先・変位の範囲外など）は `InvalidSpec`（2）、積分が非有限になったら `NonFiniteState`（1）で、積分記録は出さない。
 
-Sigil 参照実装は、`karakuri-spec` v2 JSON と任意のパラメータ上書き JSON（省略時は各パラメータの `default` 値）・`--step-count`（省略時は `0`）を受け取り、デフォーマ（変換・ワープ）を評価して `FrameDrawList` 相当を決定的な正規 JSON（キー UTF-8 バイト辞書順、compact、`-0.0` → `0.0`）として標準出力へ出力する。
+段 3-2 追補: `--expression <ID>` は表情の値、`--motion <ID> --motion-steps <N>` はモーションの `n = 0 .. N-1` の値を出す（`FrameDrawList` は出さない）。表情: `{"expression_id":…,"format":"karakuri-expression","spec_digest":…,"values":[{"param_id","value"}…],"version":1}`。モーション: `{"format":"karakuri-motion-trace","motion_id":…,"spec_digest":…,"step_count":N,"tracks":[{"param_id","values":[…]}…],"version":1}`。2 つのモードは互いに、また `--params`・`--step-count`・`--steps`・`--sequence` と併用できず、重複指定・未知の ID・`--motion-steps` が 1 未満・`--motion` なしの `--motion-steps` は使い方の誤り（終了コード 2）。表情・モーションの宣言が規則（§3.7a）に反する仕様は `InvalidSpec`（2）で、値は出さない。
+
+Sigil 参照実装は、`karakuri-spec` v3 JSON と任意のパラメータ上書き JSON（省略時は各パラメータの `default` 値）・`--step-count`（省略時は `0`）を受け取り、デフォーマ（変換・ワープ）を評価して `FrameDrawList` 相当を決定的な正規 JSON（キー UTF-8 バイト辞書順、compact、`-0.0` → `0.0`）として標準出力へ出力する。
 
 ### 正常出力（終了コード `0`）
 
