@@ -200,6 +200,8 @@ export function comparePhysics(specDoc, actual, reference) {
   return { ok: failures.length === 0, failures };
 }
 
+const INPUT_TRACE_KEYS = ['format', 'mappings', 'spec_digest', 'step_count', 'version'];
+const INPUT_MAPPING_KEYS = ['input_name', 'mapping_id', 'param_id', 'values'];
 const PLAYBACK_TRACE_KEYS = ['format', 'motion_id', 'spec_digest', 'step_count', 'tracks', 'version'];
 const PLAYBACK_EXPR_KEYS = ['expression_id', 'format', 'spec_digest', 'values', 'version'];
 
@@ -259,6 +261,41 @@ export function comparePlayback(specDoc, kind, actual, reference) {
       return fail(`${at}.values`, r.param_id, 'length', Array.isArray(a.values) ? a.values.length : a.values, Array.isArray(r.values) ? r.values.length : r.values);
     }
     for (let n = 0; n < r.values.length; n++) num(`${at}.values[${n}]`, r.param_id, 'value', a.values[n], r.values[n]);
+  });
+  return { ok: failures.length === 0, failures };
+}
+
+/**
+ * 段 3-3: 入力適用（口パク・顔追従の入力写像）の値の列を比べる（参照実装 `--input-trace` の出力 `reference` と、
+ * 入力適用層（karakuri-input.mjs）の `inputTrace` の `value` `actual`）。許容誤差は tolerances.parameter_value だけ。
+ * 形式・版・spec_digest・step_count・入力名・写像 ID・駆動先 param_id・並び・値の個数・欄の集合は完全一致。非有限は無条件で不合格。
+ */
+export function compareInputTrace(specDoc, actual, reference) {
+  const tol = readParameterTolerance(specDoc);
+  const failures = [];
+  const fail = (path, id, field, a, r, tolerance) => failures.push({ path, part_id: id, field, actual: a, reference: r, ...(tolerance ? { tolerance } : {}) });
+  if (!isObj(actual) || !isObj(reference)) {
+    fail('input_trace', null, 'type', actual, reference);
+    return { ok: false, failures };
+  }
+  if (keysDiffer(actual, INPUT_TRACE_KEYS) || keysDiffer(reference, INPUT_TRACE_KEYS)) fail('input_trace', null, 'keys', Object.keys(actual).sort(), Object.keys(reference).sort());
+  for (const k of ['format', 'spec_digest', 'step_count', 'version']) if (!Object.is(actual[k], reference[k])) fail(`input_trace.${k}`, null, k, actual[k], reference[k]);
+  if (!Array.isArray(actual.mappings) || !Array.isArray(reference.mappings) || actual.mappings.length !== reference.mappings.length) {
+    fail('input_trace.mappings', null, 'length', Array.isArray(actual.mappings) ? actual.mappings.length : actual.mappings, Array.isArray(reference.mappings) ? reference.mappings.length : reference.mappings);
+    return { ok: false, failures };
+  }
+  reference.mappings.forEach((r, i) => {
+    const a = actual.mappings[i];
+    const at = `input_trace.mappings[${i}]`;
+    if (!isObj(a) || !isObj(r)) return fail(at, null, 'type', a, r);
+    if (keysDiffer(a, INPUT_MAPPING_KEYS) || keysDiffer(r, INPUT_MAPPING_KEYS)) fail(at, r.param_id ?? null, 'keys', Object.keys(a).sort(), Object.keys(r).sort());
+    for (const k of ['input_name', 'mapping_id', 'param_id']) if (!Object.is(a[k], r[k])) fail(`${at}.${k}`, r.param_id ?? null, k, a[k], r[k]);
+    if (!Array.isArray(a.values) || !Array.isArray(r.values) || a.values.length !== r.values.length) {
+      return fail(`${at}.values`, r.param_id, 'length', Array.isArray(a.values) ? a.values.length : a.values, Array.isArray(r.values) ? r.values.length : r.values);
+    }
+    for (let n = 0; n < r.values.length; n++) {
+      if (!withinTolerance(a.values[n], r.values[n], tol)) fail(`${at}.values[${n}]`, r.param_id, 'value', a.values[n], r.values[n], { ...tol, bound: tol.abs + tol.rel * Math.abs(r.values[n]) });
+    }
   });
   return { ok: failures.length === 0, failures };
 }

@@ -8,8 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { PHYSICS_SEQUENCES, compareFrames, comparePhysics, comparePlayback, formatFailure, physicsSequenceInput } from './karakuri-conformance.mjs';
+import { PHYSICS_SEQUENCES, compareFrames, compareInputTrace, comparePhysics, comparePlayback, formatFailure, physicsSequenceInput } from './karakuri-conformance.mjs';
 import { createBackend } from './karakuri-backend.mjs';
+import { inputTrace } from './karakuri-input.mjs';
 import { composeParams, expressionRecord, motionTrace } from './karakuri-playback.mjs';
 
 const enc = new TextEncoder();
@@ -274,6 +275,101 @@ export function runPlaybackConformance(specPath, { checker, reference, tamper = 
   return { ok: cases.every((c) => c.ok), stage: 'compare', gate: g, cases };
 }
 
+/** 参照実装の入力適用（--input-trace <入力列 JSON>）。入力列は { 入力名: [数値…] }（ステップ揃え）。拒否は null と終了コード・理由を返す。 */
+export function referenceInputTrace(referencePath, specPath, series, dir) {
+  const f = join(dir, `input-${Math.random().toString(36).slice(2)}.json`);
+  writeFileSync(f, JSON.stringify(series));
+  const r = spawnSync(referencePath, [specPath, '--input-trace', f], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  let body = null;
+  try {
+    body = JSON.parse(r.stdout);
+  } catch {
+    // 出力が JSON でなければ body は null のまま
+  }
+  return { code: r.status, body };
+}
+
+/** 固定の数値列: 入力範囲 [min, max] を等分した 33 点（端点を含む）。録音音声ではなく数値だけ。 */
+export function linspaceSeries(min, max, n = 33) {
+  return Array.from({ length: n }, (_, i) => (i === n - 1 ? max : min + ((max - min) * i) / (n - 1)));
+}
+
+/** 写像のキーの入力値と、隣り合うキーの中点（入力範囲内のものだけ）。区間の端と内部を見る固定の数値列。 */
+export function keySeries(mapping) {
+  const xs = mapping.keys.map((k) => k.input);
+  const mids = xs.slice(1).map((x, i) => (xs[i] + x) / 2);
+  return [...new Set([mapping.input_min, ...xs, ...mids, mapping.input_max])].filter((x) => x >= mapping.input_min && x <= mapping.input_max).sort((a, b) => a - b);
+}
+
+/**
+ * 入力適用（口パク・顔追従の入力写像）の適合試験。前段ゲート → 入力名ごとの固定の数値列（等分 33 点・キー点と中点）と、
+ * 駆動先が重ならない入力名の組の同時入力を、参照実装の `--input-trace` と入力適用層（karakuri-input.mjs）で比べる。
+ * さらに、写した値を `composeParams` に通して `set_params` に渡した frame が、参照実装の frame（同じ値を `--params`）と一致することも見る。
+ * `tamper`（試験用）は入力適用層の出力を比較前に書き換える関数 `(trace, caseInfo) => trace`。
+ */
+export function runInputConformance(specPath, { checker, reference, tamper = null } = {}) {
+  const g = gate(specPath, checker);
+  if (!g.ok) return { ok: false, stage: 'gate', gate: g, cases: [] };
+  const specDoc = JSON.parse(readFileSync(specPath, 'utf8'));
+  const dir = mkdtempSync(join(tmpdir(), 'karakuri-input-conformance-'));
+  const cases = [];
+  const push = (label, steps, c) => cases.push({ label, steps, ok: c.ok, failures: c.failures });
+  const maps = specDoc.spec.input_mappings;
+  const runSeries = (label, series) => {
+    const ref = referenceInputTrace(reference, specPath, series, dir);
+    const act = inputTrace(specDoc, series);
+    if (ref.code !== 0 || !act.ok) {
+      push(label, 0, { ok: false, failures: [{ path: 'input_trace', part_id: null, field: 'rejected', actual: act.ok ? 'ok' : act.error.kind, reference: ref.body?.error ?? ref.code }] });
+      return null;
+    }
+    let a = act.value;
+    if (tamper) a = tamper(structuredClone(a), { label, steps: a.step_count });
+    push(label, a.step_count, compareInputTrace(specDoc, a, ref.body));
+    return a;
+  };
+  const names = [...new Set(maps.map((m) => m.input_name))];
+  for (const name of names) {
+    const ms = maps.filter((m) => m.input_name === name);
+    const lo = Math.max(...ms.map((m) => m.input_min));
+    const hi = Math.min(...ms.map((m) => m.input_max));
+    runSeries(`input:${name}:linspace`, { [name]: linspaceSeries(lo, hi) });
+    const ks = [...new Set(ms.flatMap(keySeries))].filter((x) => x >= lo && x <= hi).sort((a, b) => a - b);
+    runSeries(`input:${name}:keys`, { [name]: ks });
+  }
+  // 駆動先が重ならない入力名の組（宣言順に貪欲）の同時入力
+  const used = new Set();
+  const group = [];
+  for (const m of maps) {
+    if (used.has(m.target_param_id) || group.includes(m.input_name)) continue;
+    if (maps.filter((x) => x.input_name === m.input_name).some((x) => used.has(x.target_param_id))) continue;
+    for (const x of maps.filter((q) => q.input_name === m.input_name)) used.add(x.target_param_id);
+    group.push(m.input_name);
+  }
+  if (group.length > 1) {
+    const series = {};
+    for (const name of group) {
+      const ms = maps.filter((m) => m.input_name === name);
+      series[name] = linspaceSeries(Math.max(...ms.map((m) => m.input_min)), Math.min(...ms.map((m) => m.input_max)));
+    }
+    const a = runSeries('input:group', series);
+    if (a !== null) {
+      // 写した値を set_params に渡した frame を、参照実装の frame（同じ値を --params）と比べる（先頭・中央・最後のステップ）
+      for (const n of [0, 16, 32]) {
+        const frameIn = {};
+        for (const name of group) frameIn[name] = series[name][n];
+        const applied = (() => {
+          const r = inputTrace(specDoc, Object.fromEntries(Object.entries(frameIn).map(([k, v]) => [k, [v]])));
+          return r.ok ? Object.fromEntries(r.value.mappings.map((m) => [m.param_id, m.values[0]])) : null;
+        })();
+        const params = composeParams(specDoc, { inputs: applied ?? {} }, 0);
+        const rf = referenceFrame(reference, specPath, params, 0, dir);
+        push(`input-frame:group@${n}`, n, compareFrames(specDoc, backendFrame(specDoc, params, 0), rf));
+      }
+    }
+  }
+  return { ok: cases.length > 0 && cases.every((c) => c.ok), stage: 'compare', gate: g, cases };
+}
+
 function main(argv) {
   const specPath = argv[0];
   const opt = { extraParams: [], steps: [0, 1, 5] };
@@ -309,7 +405,13 @@ function main(argv) {
     for (const f of c.failures) console.log(`  ${formatFailure(f)}`);
   }
   console.log(play.ok ? `再生の適合試験 合格（${play.cases.length} ケース）` : '再生の適合試験 不合格');
-  return res.ok && phys.ok && play.ok ? 0 : 1;
+  const inp = runInputConformance(specPath, opt);
+  for (const c of inp.cases) {
+    console.log(`${c.ok ? '合格' : '不合格'}: 入力適用 ${c.label} ステップ数=${c.steps}`);
+    for (const f of c.failures) console.log(`  ${formatFailure(f)}`);
+  }
+  console.log(inp.ok ? `入力適用の適合試験 合格（${inp.cases.length} ケース）` : '入力適用の適合試験 不合格');
+  return res.ok && phys.ok && play.ok && inp.ok ? 0 : 1;
 }
 
 function usage() {

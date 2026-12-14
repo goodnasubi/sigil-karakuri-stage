@@ -1026,16 +1026,16 @@ test('playback: 補間・保持・ループの値（手計算）', () => {
 test('playback: 駆動の優先順位 既定値 < 表情 < 入力 < モーション。物理の駆動先は出さない', () => {
   const doc = SAMPLE;
   const base = composeParams(doc, {}, 0);
-  assert.deepEqual(base, { eye_open: 1, head_yaw: 0 }); // hair_sway は物理の駆動先なので無い
+  assert.deepEqual(base, { eye_open: 1, head_yaw: 0, mouth_open: 0 }); // hair_sway は物理の駆動先なので無い
   const ex = composeParams(doc, { expression: 'sleepy' }, 0);
-  assert.deepEqual(ex, { eye_open: 0.2, head_yaw: -5 });
+  assert.deepEqual(ex, { eye_open: 0.2, head_yaw: -5, mouth_open: 0 });
   const inp = composeParams(doc, { expression: 'sleepy', inputs: { head_yaw: 12 } }, 0);
-  assert.deepEqual(inp, { eye_open: 0.2, head_yaw: 12 });
+  assert.deepEqual(inp, { eye_open: 0.2, head_yaw: 12, mouth_open: 0 });
   const mo = composeParams(doc, { expression: 'sleepy', inputs: { head_yaw: 12 }, motion: 'nod' }, 10);
-  assert.deepEqual(mo, { eye_open: 0.5, head_yaw: 15 }); // モーションが表情・入力を上書きする。eye_open は step 10 で 1.0→0.0 の中点
+  assert.deepEqual(mo, { eye_open: 0.5, head_yaw: 15, mouth_open: 0 }); // モーションが表情・入力を上書きする。eye_open は step 10 で 1.0→0.0 の中点
   // モーションが触れないパラメータは下の層の値のまま
   const sweepOnly = composeParams(doc, { expression: 'sleepy', motion: 'sweep' }, 15);
-  assert.deepEqual(sweepOnly, { eye_open: 0.2, head_yaw: 0 });
+  assert.deepEqual(sweepOnly, { eye_open: 0.2, head_yaw: 0, mouth_open: 0 });
   for (const k of Object.keys(mo)) assert.notEqual(k, 'hair_sway');
 });
 

@@ -134,6 +134,7 @@ fn build_spec_internal(variant: String) -> MotionSpec
   params.push(new_param("head_yaw", "Float", -30.0, 30.0, default_head_yaw(), "deg"));
   params.push(new_param("hair_sway", "Float", -1.0, 1.0, default_hair_sway(), "ratio"));
   params.push(new_param("eye_open", "Float", 0.0, 1.0, 1.0, "ratio"));
+  params.push(new_param("mouth_open", "Float", 0.0, 1.0, 0.0, "ratio"));
 
   // 3. 入力写像（カメラ頭X [-1, 1] -> head_yaw [-30, 30]）
   let mut map_keys = List.new();
@@ -142,6 +143,16 @@ fn build_spec_internal(variant: String) -> MotionSpec
   map_keys.push(new_mapping_key(1.0, 30.0));
   let mut input_mappings = List.new();
   input_mappings.push(new_input_mapping("track_head_yaw", "camera_head_x", -1.0, 1.0, "head_yaw", map_keys));
+  // 段 3-3（ADR 0003 決定 3・4）: マウス位置（正規化した [-1, 1]）で頭の向き、口パクの開き度スカラー [0, 1] で口の開き
+  let mut ptr_keys = List.new();
+  ptr_keys.push(new_mapping_key(-1.0, -30.0));
+  ptr_keys.push(new_mapping_key(1.0, 30.0));
+  input_mappings.push(new_input_mapping("pointer_head_yaw", "pointer_x", -1.0, 1.0, "head_yaw", ptr_keys));
+  let mut lip_keys = List.new();
+  lip_keys.push(new_mapping_key(0.0, 0.0));
+  lip_keys.push(new_mapping_key(0.5, 0.7));
+  lip_keys.push(new_mapping_key(1.0, 1.0));
+  input_mappings.push(new_input_mapping("lip_mouth_open", "mouth_open_level", 0.0, 1.0, "mouth_open", lip_keys));
 
   // 4. メッシュ
   let mut meshes = List.new();
@@ -263,6 +274,13 @@ fn build_spec_internal(variant: String) -> MotionSpec
     bad_keys.push(new_mapping_key(-1.0, -30.0));
     bad_keys.push(new_mapping_key(1.0, 45.0));
     input_mappings.push(new_input_mapping("track_overflow", "camera_head_x_bad", -1.0, 1.0, "head_yaw", bad_keys));
+  }
+  if variant == "input_mapping_physics_driven" {
+    // 入力写像の駆動先が物理の駆動先（hair_sway）: 他の駆動と排他なので静的検査で拒否する（ADR 0003 決定 1・3）
+    let mut drv_keys = List.new();
+    drv_keys.push(new_mapping_key(-1.0, -1.0));
+    drv_keys.push(new_mapping_key(1.0, 1.0));
+    input_mappings.push(new_input_mapping("pointer_hair_sway", "pointer_y", -1.0, 1.0, "hair_sway", drv_keys));
   }
   if variant == "physics_limit_violation" {
     physics = List.new();
@@ -637,7 +655,7 @@ pub fn build_broken_variant(variant: String) -> Option<MotionSpec>
   ensures none
   effects none
 {
-  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" || variant == "wide_range_stretch" || variant == "mapping_uncovered_range" || variant == "conformance_neg_tol" || variant == "conformance_bad_digest" || variant == "step_dt_non_positive" || variant == "physics_dt_mismatch" || variant == "mesh_uv_mismatch" || variant == "part_opacity_out_of_range" || variant == "part_opacity_negative" || variant == "draw_order_tiebreak" || variant == "physics_target_duplicate" || variant == "physics_target_is_input" || variant == "physics_displacement_range" || variant == "physics_displacement_asymmetric" || variant == "physics_saturating" || variant == "physics_chain" || variant == "expression_id_dup" || variant == "expression_param_unknown" || variant == "expression_param_order" || variant == "expression_param_duplicate" || variant == "expression_value_range" || variant == "expression_param_driven" || variant == "motion_id_dup" || variant == "motion_duration" || variant == "motion_track_unknown_param" || variant == "motion_track_duplicate" || variant == "motion_track_driven" || variant == "motion_key_count" || variant == "motion_key_step_order" || variant == "motion_key_step_duplicate" || variant == "motion_key_step_range" || variant == "motion_key_step_negative" || variant == "motion_key_value_range" {
+  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" || variant == "wide_range_stretch" || variant == "mapping_uncovered_range" || variant == "conformance_neg_tol" || variant == "conformance_bad_digest" || variant == "step_dt_non_positive" || variant == "physics_dt_mismatch" || variant == "mesh_uv_mismatch" || variant == "part_opacity_out_of_range" || variant == "part_opacity_negative" || variant == "draw_order_tiebreak" || variant == "physics_target_duplicate" || variant == "physics_target_is_input" || variant == "physics_displacement_range" || variant == "physics_displacement_asymmetric" || variant == "physics_saturating" || variant == "physics_chain" || variant == "expression_id_dup" || variant == "expression_param_unknown" || variant == "expression_param_order" || variant == "expression_param_duplicate" || variant == "expression_value_range" || variant == "expression_param_driven" || variant == "motion_id_dup" || variant == "motion_duration" || variant == "motion_track_unknown_param" || variant == "motion_track_duplicate" || variant == "motion_track_driven" || variant == "motion_key_count" || variant == "motion_key_step_order" || variant == "motion_key_step_duplicate" || variant == "motion_key_step_range" || variant == "motion_key_step_negative" || variant == "motion_key_value_range" || variant == "input_mapping_physics_driven" {
     return Some(build_spec_internal(variant));
   }
   return None;

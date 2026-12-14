@@ -2266,6 +2266,28 @@ fn run_static_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List<Cou
     checks.push(CheckItem { id: "motions", verdict: "counterexample", reason: "モーションの規則に違反がある" });
   }
 
+  // 6e. 入力写像（段 3-3。ADR 0003 決定 1・3）: 駆動先が物理の駆動先でないこと（物理が駆動するパラメータは他の駆動と排他）
+  let mut imap_ok = true;
+  let mut imi = 0;
+  while imi < s.input_mappings.len() {
+    match s.input_mappings.get(imi) {
+      Some(im) => {
+        if is_physics_target(&s, im.target_param_id.clone()) {
+          imap_ok = false;
+          push_static_ce(&mut ces, "input_mapping_physics_driven", im.id.clone(), cat("入力写像が物理の駆動先のパラメータを駆動している: ", im.target_param_id.clone()));
+        }
+      }
+      None => {}
+    }
+    imi = imi + 1;
+  }
+  if imap_ok {
+    checks.push(CheckItem { id: "input_mapping_targets", verdict: "verified", reason: "入力写像の駆動先が物理の駆動先と重なっていない" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "input_mapping_targets", verdict: "counterexample", reason: "入力写像が物理の駆動先のパラメータを駆動している" });
+  }
+
   // 7. 適合宣言（conformance: 参照実装識別子・許容誤差）
   let mut conf_ok = true;
   if s.conformance.ref_name == "" {

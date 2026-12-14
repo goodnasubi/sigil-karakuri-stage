@@ -50,7 +50,7 @@ echo "$out" | grep -q '"verdict":"verified"'
 echo "$out" | grep -q '"verdict_ja":"検証済み"'
 echo "$out" | grep -q '"has_unverified_scope":true'
 echo "$out" | grep -q '未検証の範囲あり'
-echo "$out" | grep -q '"parameter_points_checked":149'
+echo "$out" | grep -q '"parameter_points_checked":52'
 echo "$out" | grep -q '"random_seed":42'
 echo "$out" | grep -q '"counterexamples":\[\]'
 echo "$out" | grep -q '"id":"conformance","reason":[^}]*"verdict":"verified"'
@@ -116,6 +116,7 @@ expect_counterexample motion_duration motions motion_duration
 expect_counterexample motion_track_unknown_param motions motion_track_unknown_param
 expect_counterexample motion_track_duplicate motions motion_track_duplicate
 expect_counterexample motion_track_driven motions motion_track_driven
+expect_counterexample input_mapping_physics_driven input_mapping_targets input_mapping_physics_driven
 expect_counterexample motion_key_count motions motion_key_count
 expect_counterexample motion_key_step_order motions motion_key_step_order
 expect_counterexample motion_key_step_duplicate motions motion_key_step_order
@@ -239,7 +240,7 @@ set +e
 out_ov=$("$checker" "$tmp/deform_overflow.json")
 set -e
 echo "$out_ov" | grep -q '"id":"param_ranges","reason":[^}]*"verdict":"verified"'
-echo "$out_ov" | grep -q '"parameter_points_checked":149'
+echo "$out_ov" | grep -q '"parameter_points_checked":52'
 echo "ok: deform_overflow preserves completed static checks and coverage"
 
 # 8e. 伸び率反例を検出した後に物理で非有限が発生しても、反例・静的検査・未検証項目・カバレッジを保持する
@@ -257,7 +258,7 @@ echo "$out_sp" | grep -q '"verdict":"counterexample"'
 echo "$out_sp" | grep -q '"kind":"stretch_ratio"'
 echo "$out_sp" | grep -q '"id":"param_ranges","reason":[^}]*"verdict":"verified"'
 echo "$out_sp" | grep -q '"id":"physics_limits","reason":[^}]*"verdict":"unverified"'
-echo "$out_sp" | grep -q '"parameter_points_checked":149'
+echo "$out_sp" | grep -q '"parameter_points_checked":52'
 echo "$out_sp" | grep -q '物理積分の状態が非有限'
 echo "ok: stretch_and_physics_overflow preserves counterexample and unverified physics"
 
@@ -460,6 +461,57 @@ for v in expression_param_unknown expression_value_range motion_key_step_order m
 done
 echo "ok: reference expression / motion values (--expression / --motion)"
 
+# 段3-3 入力適用（--input-trace）。入力名ごとの数値列を入力写像で駆動先の値へ写す。決定的で、不正な入力は部分適用せず閉じて拒否する
+cat > "$tmp/in_ok.json" <<'JSON'
+{"mouth_open_level":[0,0.25,0.5,1],"pointer_x":[-1,0,0.5,1]}
+JSON
+"$reference" "$tmp/sample1.json" --input-trace "$tmp/in_ok.json" > "$tmp/ref_in1.json"
+"$reference" "$tmp/sample1.json" --input-trace "$tmp/in_ok.json" > "$tmp/ref_in2.json"
+cmp -s "$tmp/ref_in1.json" "$tmp/ref_in2.json"
+grep -q '"format":"karakuri-input-trace"' "$tmp/ref_in1.json"
+grep -q '"step_count":4' "$tmp/ref_in1.json"
+grep -q '"mapping_id":"lip_mouth_open"' "$tmp/ref_in1.json"
+grep -q '"mapping_id":"pointer_head_yaw"' "$tmp/ref_in1.json"
+grep -q '"param_id":"mouth_open"' "$tmp/ref_in1.json"
+echo '{"pointer_x":[0.5]}' > "$tmp/in_one.json"
+"$reference" "$tmp/sample1.json" --input-trace "$tmp/in_one.json" | grep -q '"values":\[15'
+# 拒否（終了コード 1、InputRejected）: 未知の入力名・範囲外・NaN 相当・長さ不一致・同じ駆動先の重複・空
+i=0
+for body in '{"nope":[0]}' '{"pointer_x":[1.5]}' '{"mouth_open_level":[-0.1]}' '{"pointer_x":[0.1,0.2],"mouth_open_level":[0.1]}' '{"pointer_x":[0.1],"camera_head_x":[0.1]}' '{"pointer_x":[]}' '{}' '{"pointer_x":"a"}'; do
+  i=$((i + 1))
+  echo "$body" > "$tmp/in_bad$i.json"
+  set +e
+  out=$("$reference" "$tmp/sample1.json" --input-trace "$tmp/in_bad$i.json")
+  code=$?
+  set -e
+  if [ "$code" -ne 1 ]; then echo "NG: 参照実装 --input-trace $body は終了コード 1 のはずが $code"; exit 1; fi
+  echo "$out" | grep -q '"error":"InputRejected"'
+  if echo "$out" | grep -q '"values"'; then echo "NG: 拒否したのに値が出ている: $body"; exit 1; fi
+done
+# 使い方の誤り（終了コード 2）: 他の再生モードとの併用・ファイルなし・二重指定
+for bad in "--input-trace $tmp/in_ok.json --steps 3" "--input-trace $tmp/in_ok.json --expression sleepy" "--input-trace $tmp/in_ok.json --params x.json" "--input-trace $tmp/in_ok.json --motion nod --motion-steps 3" "--input-trace $tmp/in_ok.json --step-count 2" "--input-trace" "--input-trace $tmp/in_ok.json --input-trace $tmp/in_ok.json"; do
+  set +e
+  # shellcheck disable=SC2086
+  out=$("$reference" "$tmp/sample1.json" $bad)
+  code=$?
+  set -e
+  if [ "$code" -ne 2 ]; then echo "NG: 参照実装 $bad は終了コード 2 のはずが $code"; exit 1; fi
+  echo "$out" | grep -q '"error":"UsageError"'
+done
+set +e
+out=$("$reference" "$tmp/sample1.json" --input-trace "$tmp/nofile.json")
+code=$?
+set -e
+if [ "$code" -ne 2 ]; then echo "NG: 入力ファイルなしは終了コード 2 のはずが $code"; exit 1; fi
+echo "$out" | grep -q '"error":"IoError"'
+echo '{bad' > "$tmp/in_json.json"
+set +e
+"$reference" "$tmp/sample1.json" --input-trace "$tmp/in_json.json" > /dev/null
+code=$?
+set -e
+if [ "$code" -ne 2 ]; then echo "NG: 壊れた入力 JSON は終了コード 2 のはずが $code"; exit 1; fi
+echo "ok: reference input application (--input-trace)"
+
 # 段2-2 PSD 取り込みツール（Python 3 標準ライブラリのみ）
 python3 tools/test_psd_import.py
 
@@ -471,6 +523,8 @@ echo "ok: browser backend (load / set_params / step / frame)"
 # 前段ゲート用に、チェッカが verified 以外を返す仕様（反例 = stretch_violation、未検証 = digest 改ざん）も渡す
 node browser/test_conformance.mjs "$tmp/sample1.json" "$checker" "$reference" "$tmp/tiebreak.json" "$tmp/stretch_violation.json" "$tmp/bad_digest.json" "$tmp/physics_chain.json" "$tmp/physics_saturating.json"
 node browser/run_conformance.mjs "$tmp/sample1.json" --checker "$checker" --reference "$reference" --params '{"head_yaw":15}' > /dev/null
+node browser/test_input.mjs "$tmp/sample1.json" "$checker" "$reference" "$tmp/input_mapping_physics_driven.json"
+echo "ok: input application (mouth / face tracking, rejection, priority, privacy)"
 echo "ok: conformance (reference vs browser backend)"
 
 # 段2-5 WebGL2 最小レンダラとシジ（合成素材）プレビュー（偽 GL。実ブラウザでの表示は docs/preview.md の手順で別に確認する）
