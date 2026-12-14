@@ -411,8 +411,17 @@ function walk(value, schema, path) {
  * 試験が仕様を作り直して再署名するための補助であり、境界の呼び出しではない。
  */
 export function specDigest(spec) {
+  return sha256Hex(utf8Encode(canonicalSpecJson(spec)));
+}
+
+/**
+ * `digest` 欄を除いた正規 JSON テキスト（キー UTF-8 バイト辞書順・compact・Sigil と同じ数値表現）。
+ * 素材ハッシュを差し替えた仕様を書き出し、`{"digest":"<specDigest>",` + 本文の先頭 `{` を除いたもの、で再署名するための補助（段 2-5 のプレビュー用）。
+ * スキーマに合わない入力は Error を投げる。
+ */
+export function canonicalSpecJson(spec) {
   const body = { format: spec.format, spec: spec.spec, version: spec.version };
-  return sha256Hex(utf8Encode(walk(body, SPEC_SCHEMA, '$').text));
+  return walk(body, SPEC_SCHEMA, '$').text;
 }
 
 // ---------------------------------------------------------------------------
