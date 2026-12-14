@@ -1,5 +1,5 @@
 #!/bin/sh
-# Karakuri 段1〜2-2 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込みのテスト。
+# Karakuri 段1〜2-3 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込み・ブラウザバックエンド境界のテスト。
 # sigil が PATH にある前提（CI では版固定で build する）。
 set -eu
 cd "$(dirname "$0")"
@@ -363,5 +363,9 @@ expect_ref_invalid warp_keys_desc "ワープデフォーマのキー点が昇順
 
 # 段2-2 PSD 取り込みツール（Python 3 標準ライブラリのみ）
 python3 tools/test_psd_import.py
+
+# 段2-3 ブラウザバックエンド境界（外部依存なしの ES module。Node.js で単体試験する）
+node browser/test_backend.mjs "$tmp/sample1.json" "$reference" "$tmp/tiebreak.json"
+echo "ok: browser backend (load / set_params / step / frame)"
 
 echo "全テスト合格"
