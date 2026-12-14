@@ -1,9 +1,9 @@
 // Karakuri 段 4-3: 検証結果の扱い（ADR 0004 決定 5 の表）の模擬証明試験と、PR ジョブに署名鍵が渡らないことの静的確認。
 // 使い方: node browser/test_attest_policy.mjs <書き出しCLI> <書き出し器> <チェッカ> <verified の仕様>
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -170,12 +170,10 @@ test('署名の雛形: PR・pull_request_target で動かず、鍵を参照す�
 });
 
 test('署名鍵・秘密の実体がリポジトリに無い（PEM の鍵ブロックを置かない）', () => {
-  const scan = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => {
-    if (e.name === '.git' || e.name === 'node_modules') return [];
-    const p = join(d, e.name);
-    return e.isDirectory() ? scan(p) : [p];
-  });
-  for (const p of scan(ROOT)) {
+  // このリポジトリが追跡するファイルだけを調べる（CI が取得する compiler/ など他リポジトリの作業木は対象外）
+  const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean).map((f) => join(ROOT, f));
+  for (const p of tracked) {
+    if (!existsSync(p)) continue;
     if (/\.(png|jpg|psd|ico)$/i.test(p)) continue;
     const t = readFileSync(p, 'utf8');
     assert.ok(!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(t), `${p}: 秘密鍵らしき文字列`);
