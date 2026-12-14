@@ -50,7 +50,7 @@ Sigil 製の基盤です。
 |---|---|---|
 | 段0 | 動き仕様・検証規則・実行部境界の ADR 固定 | 完了（[ADR 0001](docs/decisions/0001-karakuri-motion-spec-and-validation.md)） |
 | 段1 | 仕様チェッカ（描画なし。欠落・矛盾・破綻条件の検出と機械可読な仕様一覧） | **完了** |
-| 段2 | ブラウザバックエンドで1キャラクターを動かす（MVP の核） | 進行中（2-1 仕様 v2・参照実装、2-2 PSD 取り込み、2-3 ブラウザバックエンド境界 完了。2-4 以降は未着手。[ADR 0002](docs/decisions/0002-karakuri-stage2-browser-backend.md)） |
+| 段2 | ブラウザバックエンドで1キャラクターを動かす（MVP の核） | 進行中（2-1 仕様 v2・参照実装、2-2 PSD 取り込み、2-3 ブラウザバックエンド境界、2-4 適合試験 完了。2-5 以降は未着手。[ADR 0002](docs/decisions/0002-karakuri-stage2-browser-backend.md)） |
 | 段3 | 物理の揺れ、表情・モーション、口パク、顔追従入力 | 未着手 |
 | 段4 | Atelier での仕様・検査結果表示、forge-attest による出所証明 | 未着手 |
 | 段5 | Kagami（ブラウザ）／ネイティブ実行への展開 | 未着手 |
@@ -59,13 +59,14 @@ Sigil 製の基盤です。
 
 ## 状態
 
-**段1まで完了、段2は 2-1（仕様 v2・Sigil 参照実装）・2-2（PSD 取り込み）・2-3（ブラウザバックエンド境界）まで完了しています（適合試験の自動比較・描画は未実装です）。**
+**段1まで完了、段2は 2-1（仕様 v2・Sigil 参照実装）・2-2（PSD 取り込み）・2-3（ブラウザバックエンド境界）・2-4（適合試験）まで完了しています（描画・物理の揺れは未実装です）。**
 
 - 仕様一覧 JSON 形式（`karakuri-spec` v1、SHA-256 ダイジェスト計算・検証規則）: [docs/spec-format.md](docs/spec-format.md)
 - 見本仕様（Sigil モジュール、Float 篩型によるパラメータ宣言、キャラクター「シジ」最小構成）: [sigil/karakuri/sample_spec.sigil](sigil/karakuri/sample_spec.sigil)
 - 決定的 JSON 書き出し器（Sigil）: [sigil/karakuri/export.sigil](sigil/karakuri/export.sigil)
 - 仕様チェッカ（Sigil、静的検査・全域検査・3値判定・再現可能反例）: [sigil/karakuri/checker.sigil](sigil/karakuri/checker.sigil)
 - ブラウザバックエンド境界（`load`・`set_params`・`step`・`frame` と変形評価。外部依存なしの ES module、`node browser/test_backend.mjs` は `test.sh` が実行）: [browser/karakuri-backend.mjs](browser/karakuri-backend.mjs)、契約: [docs/backend-boundary.md](docs/backend-boundary.md)
+- 適合試験（Sigil 参照実装とブラウザバックエンド `frame()` の自動比較。許容誤差は仕様の `conformance` 節だけから読み、チェッカ `verified` の仕様だけを通す。`test.sh` が実行）: [browser/run_conformance.mjs](browser/run_conformance.mjs)、手順・判定規則・未検証範囲: [docs/conformance.md](docs/conformance.md)
 - PSD 取り込みツール（厳格・全体拒否、Python 3 標準ライブラリのみ。`python3 tools/psd_import.py <入力.psd> --out <出力ディレクトリ>`）と出力形式: [docs/psd-import.md](docs/psd-import.md)
 
 最初の実証（ドッグフーディング）は、Sigil のキャラクター「シジ」で行います。

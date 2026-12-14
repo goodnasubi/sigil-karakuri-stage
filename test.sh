@@ -1,5 +1,5 @@
 #!/bin/sh
-# Karakuri 段1〜2-3 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込み・ブラウザバックエンド境界のテスト。
+# Karakuri 段1〜2-4 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込み・ブラウザバックエンド境界・適合試験のテスト。
 # sigil が PATH にある前提（CI では版固定で build する）。
 set -eu
 cd "$(dirname "$0")"
@@ -367,5 +367,11 @@ python3 tools/test_psd_import.py
 # 段2-3 ブラウザバックエンド境界（外部依存なしの ES module。Node.js で単体試験する）
 node browser/test_backend.mjs "$tmp/sample1.json" "$reference" "$tmp/tiebreak.json"
 echo "ok: browser backend (load / set_params / step / frame)"
+
+# 段2-4 適合試験（参照実装とブラウザバックエンド frame() の自動比較。許容誤差は仕様の conformance 節だけから読む）
+# 前段ゲート用に、チェッカが verified 以外を返す仕様（反例 = stretch_violation、未検証 = digest 改ざん）も渡す
+node browser/test_conformance.mjs "$tmp/sample1.json" "$checker" "$reference" "$tmp/tiebreak.json" "$tmp/stretch_violation.json" "$tmp/bad_digest.json"
+node browser/run_conformance.mjs "$tmp/sample1.json" --checker "$checker" --reference "$reference" --params '{"head_yaw":15,"hair_sway":0.5}' > /dev/null
+echo "ok: conformance (reference vs browser backend)"
 
 echo "全テスト合格"
