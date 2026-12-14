@@ -247,17 +247,20 @@ v1 の形式をそのまま継承する。
 | `has_unverified_scope` | `Bool` | 未検証の範囲があるか。`verdict` が `verified` でも `true`（有限サンプル点の検査と実行時検査の未実装のため） |
 | `unverified_scope` | `Array<String>` | 未検証の範囲の説明。`has_unverified_scope` が `true` のとき 1 件以上 |
 | `spec_digest` | `String` | 検査した仕様の `digest`（64 文字小文字 16 進）。入力が壊れてダイジェストを確定できないときだけ `""` |
-| `spec_name` | `String` | 仕様名。`verdict` が `verified`・`counterexample` のときだけ出力される（`unverified` の出力には欄が無い。読み手は欠落を許す） |
+| `spec_name` | `String` | 仕様名。通常経路（下記）では常に出力される。入力破損などの早期経路の `unverified` の出力には欄が無い（読み手は欠落を許す） |
 | `counterexamples` | `Array<Object>` | 反例の一覧。`verdict` が `counterexample` のときだけ 1 件以上。各要素は `kind`（`String`）・`layer`（`"static"` / `"exhaustive"`）・`target_id`（`String`）・`detail`（`String`）を持ち、種別ごとの再現情報（§4「反例の再現形式」）の追加欄を持つ |
 | `layers` | `Object` | `static`・`exhaustive`・`runtime` の 3 層。各層は `verdict`（上と同じ閉集合）を持つ。`static`・`exhaustive` は `checks`（`id`・`verdict`・`reason` の配列）、`runtime` は `reason` を持つ |
-| `coverage` | `Object` または `null` | 検査したサンプル点の記録（パラメータ範囲・点数・乱数種・物理の入力列）。入力が壊れて検査できなかったときだけ `null` |
+| `coverage` | `Object` または `null` | 検査したサンプル点の記録（パラメータ範囲・点数・乱数種・物理の入力列）。早期経路（下記）の `unverified` だけ `null` |
 
-- **欄の集合**: 上の 12 欄がトップレベルの全てである。現行の出力は、`verdict` が `verified`・`counterexample` のときは過不足なくこの 12 欄を、`unverified` のときは `spec_name` を除く 11 欄を出す。
+- **出力の 2 経路**: 現行チェッカの出力は、組み立ての経路が 2 つある。`verdict` だけでは経路は決まらない（`unverified` は両方にある）ので、読み手は `coverage` が `null` かどうかで区別する。
+  - **早期経路**（入力破損・JSON として読めない・版不一致・ダイジェスト不一致・仕様構造の破損など、仕様との結び付けが取れない場合。`verdict` は常に `unverified`、終了コード 2）: `spec_name` の欄が無く、`coverage` は `null`、`layers.static.checks`・`layers.exhaustive.checks` は空配列、`counterexamples` は空。`spec_digest` は確定できなければ `""`、確定していれば入力の `digest` の値を持つ（ダイジェスト不一致のときは入力の `digest` 欄の値であり、再計算値ではない）。
+  - **通常経路**（仕様を読み、静的検査・全域検査へ進んだ場合。`verdict` は `verified`・`counterexample`、または評価結果が非有限になるなど検査を完了できなかった `unverified`）: `spec_name` があり、`coverage` は `Object`、`spec_digest` は検査した仕様の `digest` と一致する。
+- **欄の集合**: 上の 12 欄がトップレベルの全てである。通常経路の出力は過不足なくこの 12 欄を、早期経路の出力は `spec_name` を除く 11 欄を出す。
 - **3 値の意味**: `verified` は「検査した範囲で反例が無い」であって、仕様が正しい・動きが良いことの保証ではない。`counterexample` は再現できる反例がある。`unverified` は入力破損・版不一致・ダイジェスト不一致・検査未完了で、仕様との結び付けが取れていないことがある。
 - **互換の規則（版の上げ方）**:
   - 版上げが要る: 欄の削除、欄の型や意味の変更、`verdict`・`layer` の値の意味の変更、反例の種別 `kind` の意味の変更。
   - 版上げが要らない（互換追加）: 欄の追加、反例の種別の追加、`layers[*].checks` の検査 ID の追加。
-- **読み手の取り決め**: 未知の欄は無視してよい。未知の反例種別 `kind` は拒否せず「未知」として表示する。未知の `format`・`version`、`verdict`（または層の `verdict`）が閉集合に無い値、必須欄の欠落は拒否する（失敗は閉じる）。`verdict_ja` と `reason` は表示専用とする。
+- **読み手の取り決め**: 未知の欄（互換追加された欄）は、拒否せず、黙って捨てずに「未知」として表示する（表示の具体形は読み手側の段で決める）。未知の反例種別 `kind` も同じく拒否せず「未知」として表示する。未知の `format`・`version`、`verdict`（または層の `verdict`）が閉集合に無い値、必須欄の欠落は拒否する（失敗は閉じる）。`verdict_ja` と `reason` は表示専用とする。
 - **書き手（チェッカ）の取り決め**: 同じ仕様（同じダイジェスト）からは同じバイト列を出す（決定的）。
 
 ## 5. Sigil 参照実装（`sigil/karakuri/reference.sigil`）の出力形式
@@ -331,11 +334,11 @@ Atelier での表示と forge-attest による出所証明のために、仕様�
 |---|---|---|
 | `format` | `String` | 固定値 `"karakuri-bundle"` |
 | `version` | `Int` | 現行 `1` |
-| `files` | `Array<Object>` | `spec.json`・`check-result.json` の 2 要素。`path`（束内の相対パス）・`role`（`"spec"` / `"check_result"`）・`sha256`（64 文字小文字 16 進）・`bytes`（`Int`）を持つ。`path` の昇順 |
+| `files` | `Array<Object>` | **ちょうど 2 要素**: `path` が `check-result.json`（`role` は `"check_result"`）と `spec.json`（`role` は `"spec"`）。この順（`path` の昇順）。各要素は `path`・`role`・`sha256`（64 文字小文字 16 進）・`bytes`（`Int`、0 以上）の 4 欄だけを持つ。重複・欠落・余分な要素・`path` と `role` の入れ替えは拒否する（`MissingField`） |
 | `spec_digest` | `String` | 仕様の `digest` と同じ値 |
 | `spec_name` | `String` | 仕様名 |
-| `generator` | `Object` | `exporter`・`checker`（それぞれ `id`・`sha256`）、`reference_impl`（参照実装の識別子）、`spec_version`（`Int`。仕様の版。現行 `3`） |
-| `source` | `Object` | `repo`・`commit`（`String`）。ソースが無いときは両方とも `""` と明示する（`null` や欄の省略は不可）。空の束には証明を付けられない（ADR 0004 決定 4） |
+| `generator` | `Object` | 次の 4 欄だけ: `exporter`・`checker`（それぞれ `Object`: `id`＝空でない `String`、`sha256`＝64 文字小文字 16 進。書き出し器・チェッカのバイナリの SHA-256）、`reference_impl`（空でない `String`。参照実装の識別子）、`spec_version`（`Int`。仕様の版。現行 `3`） |
+| `source` | `Object` | `repo`・`commit` の 2 欄だけ（どちらも `String`）。ソースがあるときは `repo` は空でない文字列、`commit` は 40 文字小文字 16 進。ソースが無いときは両方とも `""` と明示する（`null`・欄の省略は不可）。片方だけが空の値は拒否する（`MissingField`）。空の束には証明を付けられない（ADR 0004 決定 4） |
 
 **マニフェストは、仕様の中身・検査結果の判定・素材のバイト列を複製しない。** 素材は仕様の `assets[].sha256` だけで連なり、束に素材のバイト列は入れない。
 
@@ -366,7 +369,7 @@ Atelier での表示と forge-attest による出所証明のために、仕様�
 | `BundleDigestMismatch` | 結び付け 1 に違反（実測の SHA-256・バイト数がマニフェストと合わない） |
 | `SpecDigestMismatch` | 結び付け 2 に違反、または結び付け 3 の `spec_digest` が一致しない |
 | `UnknownFormat` | 未知の `format`・`version` |
-| `MissingField` | 必須欄の欠落、または型・形の不正 |
+| `MissingField` | 必須欄の欠落、型・形の不正、マニフェスト・`files`・`generator`・`source` の余分な欄、`files` の要素の集合が（`check-result.json`／`spec.json` のちょうど 2 件に）合わない（重複・欠落・余分・`role` の入れ替え）、`source` の片方だけが空 |
 | `ExtraFile` | §6.1 の例外以外の余剰ファイル |
 | `PathEscape` | `path` に `..` や絶対パスがある |
 | `SizeLimitExceeded` | §6.3 の上限を超える |
