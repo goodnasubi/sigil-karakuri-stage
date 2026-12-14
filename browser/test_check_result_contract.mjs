@@ -59,7 +59,7 @@ function assertContract(res, label) {
   assert.equal(typeof o.has_unverified_scope, 'boolean', label);
   assert.ok(Array.isArray(o.unverified_scope) && o.unverified_scope.every((x) => typeof x === 'string'), label);
   if (o.has_unverified_scope) assert.ok(o.unverified_scope.length >= 1, `${label}: 未検証の範囲の説明`);
-  assert.ok(o.spec_digest === '' || HEX64.test(o.spec_digest), `${label}: spec_digest は空か 64 桁 16 進`);
+  assert.equal(typeof o.spec_digest, 'string', label); // 通常経路は 64 桁 16 進（下）。早期経路は "" か入力の digest 欄の文字列そのまま（§4.1）
   if (!early) assert.equal(typeof o.spec_name, 'string', label);
   if (early) {
     assert.equal(o.verdict, 'unverified', `${label}: 早期経路は unverified だけ`);
@@ -141,6 +141,19 @@ test('契約: 壊れた入力・存在しないファイルは unverified（終�
   const base = JSON.parse(readFileSync(specPaths[0], 'utf8'));
   base.version = 2;
   writeFileSync(wrongVersion, JSON.stringify(base));
+  // 形式不正な digest 欄: 文字列ならそのまま spec_digest に転記され、文字列でなければ ""（§4.1。読み手は 16 進形式を前提にしない）
+  for (const [name, digest, expected] of [['xyz', 'xyz', 'xyz'], ['upper', 'A'.repeat(64), 'A'.repeat(64)], ['num', 5, ''], ['missing', undefined, '']]) {
+    const p = join(mk, `digest_${name}.json`);
+    const d = JSON.parse(readFileSync(specPaths[0], 'utf8'));
+    if (digest === undefined) delete d.digest;
+    else d.digest = digest;
+    writeFileSync(p, JSON.stringify(d));
+    const r = { path: p, ...run(p) };
+    assertContract(r, `digest-${name}`);
+    assert.equal(r.json.verdict, 'unverified', name);
+    assert.equal(r.json.coverage, null, name);
+    assert.equal(r.json.spec_digest, expected, `${name}: spec_digest`);
+  }
   const r3 = { path: wrongVersion, ...run(wrongVersion) };
   assertContract(r3, 'version-mismatch');
   assert.equal(r3.json.verdict, 'unverified');
@@ -179,6 +192,7 @@ test('文書: §4.1 は契約の欄の集合と 3 値の閉集合を載せてい
   const sec = DOC.slice(DOC.indexOf('### 4.1 '), DOC.indexOf('## 5. '));
   for (const k of TOP_KEYS) assert.ok(sec.includes(`\`${k}\``), `§4.1 に欄 ${k}`);
   assert.ok(sec.includes('早期経路') && sec.includes('通常経路'), '§4.1 に 2 経路');
+  assert.ok(sec.includes('16 進形式を前提にしない'), '§4.1 は早期経路の spec_digest の形を保証しない');
   assert.ok(sec.includes('「未知」として表示') && !sec.includes('未知の欄は無視してよい'), '§4.1 は未知の欄を無視せず表示');
   for (const v of VERDICTS) assert.ok(sec.includes(`"${v}"`), `§4.1 に verdict ${v}`);
 });

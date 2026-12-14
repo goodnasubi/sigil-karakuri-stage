@@ -246,14 +246,14 @@ v1 の形式をそのまま継承する。
 | `reason` | `String` | 判定の理由（人が読む文）。機械処理の分岐に使わない |
 | `has_unverified_scope` | `Bool` | 未検証の範囲があるか。`verdict` が `verified` でも `true`（有限サンプル点の検査と実行時検査の未実装のため） |
 | `unverified_scope` | `Array<String>` | 未検証の範囲の説明。`has_unverified_scope` が `true` のとき 1 件以上 |
-| `spec_digest` | `String` | 検査した仕様の `digest`（64 文字小文字 16 進）。入力が壊れてダイジェストを確定できないときだけ `""` |
+| `spec_digest` | `String` | 通常経路では、検査した仕様の `digest`（64 文字小文字 16 進）。早期経路では `""`、または入力の `digest` 欄の文字列そのまま（形式不正の値を含みうる。読み手は早期経路で 16 進形式を前提にしない） |
 | `spec_name` | `String` | 仕様名。通常経路（下記）では常に出力される。入力破損などの早期経路の `unverified` の出力には欄が無い（読み手は欠落を許す） |
 | `counterexamples` | `Array<Object>` | 反例の一覧。`verdict` が `counterexample` のときだけ 1 件以上。各要素は `kind`（`String`）・`layer`（`"static"` / `"exhaustive"`）・`target_id`（`String`）・`detail`（`String`）を持ち、種別ごとの再現情報（§4「反例の再現形式」）の追加欄を持つ |
 | `layers` | `Object` | `static`・`exhaustive`・`runtime` の 3 層。各層は `verdict`（上と同じ閉集合）を持つ。`static`・`exhaustive` は `checks`（`id`・`verdict`・`reason` の配列）、`runtime` は `reason` を持つ |
 | `coverage` | `Object` または `null` | 検査したサンプル点の記録（パラメータ範囲・点数・乱数種・物理の入力列）。早期経路（下記）の `unverified` だけ `null` |
 
 - **出力の 2 経路**: 現行チェッカの出力は、組み立ての経路が 2 つある。`verdict` だけでは経路は決まらない（`unverified` は両方にある）ので、読み手は `coverage` が `null` かどうかで区別する。
-  - **早期経路**（入力破損・JSON として読めない・版不一致・ダイジェスト不一致・仕様構造の破損など、仕様との結び付けが取れない場合。`verdict` は常に `unverified`、終了コード 2）: `spec_name` の欄が無く、`coverage` は `null`、`layers.static.checks`・`layers.exhaustive.checks` は空配列、`counterexamples` は空。`spec_digest` は確定できなければ `""`、確定していれば入力の `digest` の値を持つ（ダイジェスト不一致のときは入力の `digest` 欄の値であり、再計算値ではない）。
+  - **早期経路**（入力破損・JSON として読めない・版不一致・ダイジェスト不一致・仕様構造の破損など、仕様との結び付けが取れない場合。`verdict` は常に `unverified`、終了コード 2）: `spec_name` の欄が無く、`coverage` は `null`、`layers.static.checks`・`layers.exhaustive.checks` は空配列、`counterexamples` は空。`spec_digest` は、入力の `digest` 欄が文字列でない・欠落している・仕様が読めないなど取り出せないときは `""`、文字列として取り出せたときはその文字列そのまま（64 文字小文字 16 進でない値や、再計算値と一致しない値を含む）。
   - **通常経路**（仕様を読み、静的検査・全域検査へ進んだ場合。`verdict` は `verified`・`counterexample`、または評価結果が非有限になるなど検査を完了できなかった `unverified`）: `spec_name` があり、`coverage` は `Object`、`spec_digest` は検査した仕様の `digest` と一致する。
 - **欄の集合**: 上の 12 欄がトップレベルの全てである。通常経路の出力は過不足なくこの 12 欄を、早期経路の出力は `spec_name` を除く 11 欄を出す。
 - **3 値の意味**: `verified` は「検査した範囲で反例が無い」であって、仕様が正しい・動きが良いことの保証ではない。`counterexample` は再現できる反例がある。`unverified` は入力破損・版不一致・ダイジェスト不一致・検査未完了で、仕様との結び付けが取れていないことがある。
