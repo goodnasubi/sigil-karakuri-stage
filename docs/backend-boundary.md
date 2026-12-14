@@ -121,7 +121,7 @@ import { load, set_params, step, frame } from './karakuri-backend.mjs';
 ### `step`
 
 `dt` が有限かつ `spec.step_dt` と**厳密一致**する場合だけ `step_count` を 1 増やす。可変刻み・`dt <= 0`・非有限・型違いは状態を進めずに `InvalidDeltaTime` で拒否する。
-**段 3-1**: 仕様に `physics[]` があれば、`step` は [spec-format.md §3.7](spec-format.md) の式・順序で各物理を積分し（入力はステップ開始時点の値の写し）、駆動先パラメータの値を変位 `x` に更新する。非有限になったら状態を進めず `NonFiniteState` で失敗する（原子的）。飽和は読み取り専用プロパティ `handle.physics_log`（`{seq, step, physics_id, limit, raw, bound}`、最大 1024 件で古い順に落とす）に記録し、`handle.physics_state`（`{physics_id, input, position, velocity, acceleration}` の凍結配列）で現在の状態を読める（呼び出し 4 つの名前・型は変えない）。
+**段 3-1**: 仕様に `physics[]` があれば、`step` は [spec-format.md §3.7](spec-format.md) の式・順序で各物理を積分し（入力はステップ開始時点の値の写し）、駆動先パラメータの値を変位 `x` に更新する。非有限になったら状態を進めず `NonFiniteState` で失敗する（原子的）。飽和は読み取り専用プロパティ `handle.physics_log`（`{seq, step, physics_id, limit, raw, bound}`、最大 1024 件で古い順に落とす）に記録し、`handle.physics_state`（`{physics_id, input, position, velocity, acceleration}` の凍結配列）で現在の状態を読める（呼び出し 4 つの名前・型は変えない）。`physics_state` は ADR 0003 決定 5 の「物理記録」の定義に含める（`FrameDrawList` に速度・加速度が無く、決定 1 の物理出力を比べるために要る。根拠は [spec-format.md §3.7](spec-format.md)）。
 
 ### `frame` と `FrameDrawList`
 

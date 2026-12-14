@@ -43,8 +43,10 @@ node browser/run_conformance.mjs <spec.json> --checker <チェッカ> --referenc
 
 `runPhysicsConformance`（`browser/run_conformance.mjs`）は、前段ゲート（チェッカ `verified`）を通った仕様について、参照実装の積分記録（`--steps`）とバックエンドの物理の状態（`handle.physics_state` / `physics_log`。`FrameDrawList` には速度・加速度が無いための読み取り専用プロパティ）を**ステップごと**に比べる。
 
+- 入力列の `impulse_max` の静止値は `0` を入力パラメータの宣言範囲に収めた値（[spec-format.md §3.7](spec-format.md)）。
 - 入力列: `step_max` / `step_min` / `impulse_max` / `oscillate_full` / `ramp` の 5 種 × 長さ 2 種（`validation.physics_steps` とその 10 倍）。
 - 変位・速度・加速度: `tolerances.physics_output` の `|a - r| <= abs + rel * |r|`。非有限は無条件で不合格。
+- 物理記録（`physics_log`）は最大 1024 件で古い順に落ちる。ハーネスは `seq` から落ちた件数 `saturation_offset` と総数 `saturation_total` を求め、参照実装の飽和記録のうち保持範囲だけを完全一致で比べ、総数も照合する（長い列・`ramp` で飽和が 1024 件を超えても、積分が一致していれば不合格にならない）。
 - 入力値・ステップ番号・件数・物理 ID・`step_count`・`sequence`・`spec_digest`・欄の集合・**飽和記録（ステップ・物理 ID・上限の種別）**は完全一致。
 - `frame` の比較は、物理のある仕様では `step 0` だけ（駆動先は `set_params` で設定できない）。`step > 0` の描画は、積分記録から求めた駆動先の値で参照実装が作った `frame` とバックエンドの `frame` を比べる `frame:<列>` ケースで見る。ハーネスは駆動先パラメータを `set_params` の組から除く。
 - 意図的破壊（`browser/test_conformance.mjs`）: 許容誤差の超過・飽和順序の入れ替え・NaN/Infinity・飽和記録や入力値の不一致は不合格。チェッカの上限検査の反例と実行部の最初の飽和が、同じステップ・同じ上限で起きることも試験で固定する。

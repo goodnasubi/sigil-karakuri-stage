@@ -23,7 +23,7 @@ export const PHYSICS_SEQUENCES = ['step_max', 'step_min', 'impulse_max', 'oscill
 export function physicsSequenceInput(seqId, step, uMin, uMax) {
   if (seqId === 'step_max') return uMax;
   if (seqId === 'step_min') return uMin;
-  if (seqId === 'impulse_max') return step === 0 ? uMax : 0;
+  if (seqId === 'impulse_max') return step === 0 ? uMax : Math.min(Math.max(0, uMin), uMax); // 静止値は 0 を宣言範囲に収めた値
   if (seqId === 'ramp') return uMin + (uMax - uMin) * ((step % 100) / 99); // 周期 100 のこぎり波。長さに依らず同じ値列
   if (seqId === 'oscillate_full') return step % 2 === 0 ? uMax : uMin;
   throw new Error(`未知の入力列: ${seqId}`);

@@ -2516,6 +2516,13 @@ fn physics_seq_input(seq_id: String, step: Int, u_min: Float, u_max: Float) -> F
     if step == 0 {
       return u_max;
     }
+    // 静止値: 0 を入力パラメータの宣言範囲 [u_min, u_max] に収めた値（範囲が 0 を含まなくても set_params が受理する値）
+    if 0.0 < u_min {
+      return u_min;
+    }
+    if 0.0 > u_max {
+      return u_max;
+    }
     return 0.0;
   }
   // oscillate_full

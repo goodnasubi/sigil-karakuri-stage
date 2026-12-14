@@ -121,7 +121,11 @@ export function backendPhysicsRun(specDoc, steps, sequence) {
   }
   const f = be.frame(h);
   if (!f.ok) throw new Error(`バックエンド frame 失敗: ${JSON.stringify(f.error)}`);
+  // physics_log は最大 1024 件で古い順に落とす。seq は通し番号なので、落ちた件数と飽和の総数を適合側で扱える
+  const log = h.physics_log;
   return {
+    saturation_offset: log.length > 0 ? log[0].seq - 1 : 0,
+    saturation_total: log.length > 0 ? log[log.length - 1].seq : 0,
     trace: {
       format: 'karakuri-physics-trace',
       physics: phys,
@@ -171,8 +175,13 @@ export function runPhysicsConformance(specPath, { checker, reference, tamper = n
       const r = referencePhysicsTrace(reference, specPath, n, seq);
       const run = backendPhysicsRun(specDoc, n, seq);
       const a = tamper ? tamper(structuredClone(run.trace), { label: seq, steps: n }) : run.trace;
-      const c = comparePhysics(specDoc, a, r);
-      cases.push({ label: seq, steps: n, ok: c.ok, failures: c.failures });
+      // 物理記録が保持する範囲（落ちた古い分を除く）だけを完全一致で比べ、飽和の総数は seq から別に照合する
+      const c = comparePhysics(specDoc, a, { ...r, saturations: r.saturations.slice(run.saturation_offset) });
+      const failures = [...c.failures];
+      if (run.saturation_total !== r.saturations.length) {
+        failures.push({ path: 'physics_trace.saturations_total', part_id: null, field: 'saturations_total', actual: run.saturation_total, reference: r.saturations.length });
+      }
+      cases.push({ label: seq, steps: n, ok: failures.length === 0, failures });
       // 積分の結果が frame() に現れること（駆動先の値を参照実装の frame に渡して比べる。step_count も同じ）
       const rf = referenceFrame(reference, specPath, paramsAfterPhysics(specDoc, r, seq), n, dir);
       const fc = compareFrames(specDoc, run.frame, rf);

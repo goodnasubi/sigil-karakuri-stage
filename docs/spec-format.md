@@ -140,6 +140,10 @@ v1 の形式をそのまま継承する。
 - **チェッカの判定は飽和前の値**（レビュー注記 1）: 上限検査は飽和（クランプ）を入れずに積分した値が上限を超えるかを見る。実行部は同じ式・順序で飽和させ記録するので、チェッカが反例を出したステップで実行部も同じ上限を飽和させる（試験で固定）。
 - **変位の範囲の部分集合**（レビュー注記 2）: `[-max_displacement, +max_displacement]` が駆動先パラメータの `[min, max]` に収まらなければ反例 `physics_displacement_range`（非対称な範囲も区間で判定する）。ロードでも同じ規則で `InvalidSpec` とする。
 
+- **固定入力列の静止値**: `impulse_max` は最初のステップで入力パラメータの `max`、以降は**静止値**（`0` を入力パラメータの宣言範囲 `[min, max]` に収めた値。範囲が `0` を含むなら `0`）。範囲が `0` を含まない仕様でも、入力はつねに宣言範囲内で `set_params` に受理される。チェッカ・参照実装・適合ハーネスで同じ定義（列の定義で揃える方針。仕様に「範囲は 0 を含む」という新たな制約は足さない）。
+- **物理記録の定義（ADR 0003 決定 5・1 の範囲）**: ステップごとの物理の記録は、飽和の記録（`physics_log`）と、各物理の現在の状態（入力・位置・速度・加速度。`physics_state`）で構成する。`FrameDrawList` に速度・加速度が現れないので、決定 1 の物理出力（変位・速度・加速度）を適合で比べるには状態の読み出しが要る。`physics_state` は読み取り専用で、呼び出しの名前・型は増やさない。
+- **物理記録の上限**: `physics_log` は最大 1024 件で古い順に落とす。`seq` は落ちても通し番号のままなので、適合は `seq` から落ちた件数と飽和の総数を求め、保持している範囲を完全一致で比べ、総数も参照実装と照合する。
+
 #### 3-2 へ送る事項（レビュー注記 3。3-1 では修正せず注記・予告のみ）
 
 モーションの `keys` の最初のステップが 0 でない場合の扱い、ループ時の `step == duration_steps` の意味は、モーションを導入する 3-2 の v3 で決める。3-1 は物理の積分だけを扱う。
@@ -198,7 +202,7 @@ v1 の形式をそのまま継承する。
 
 ## 5. Sigil 参照実装（`sigil/karakuri/reference.sigil`）の出力形式
 
-段 3-1 追補: `--steps N [--sequence step_max|step_min|impulse_max|oscillate_full|ramp]`（既定 `step_max`）を付けると、`FrameDrawList` ではなく**積分記録**を出す。出力は `{"format":"karakuri-physics-trace","physics":[{"id":…,"steps":[{"acc","input","pos","step","vel"}…]}…],"saturations":[{"limit","physics_id","step"}…],"sequence":…,"spec_digest":…,"step_count":N,"version":1}`。入力列は 4 規定列と `ramp`（`u_min + (u_max - u_min) * ((step % 100) / 99)`）。`--steps` は `--params`・`--step-count` と併用できず、`--sequence` は `--steps` が必要・未知の列は使い方の誤りで終了コード 2。不正な物理（駆動先重複・入力==駆動先・変位の範囲外など）は `InvalidSpec`（2）、積分が非有限になったら `NonFiniteState`（1）で、積分記録は出さない。
+段 3-1 追補: `--steps N [--sequence step_max|step_min|impulse_max|oscillate_full|ramp]`（既定 `step_max`）を付けると、`FrameDrawList` ではなく**積分記録**を出す。出力は `{"format":"karakuri-physics-trace","physics":[{"id":…,"steps":[{"acc","input","pos","step","vel"}…]}…],"saturations":[{"limit","physics_id","step"}…],"sequence":…,"spec_digest":…,"step_count":N,"version":1}`。入力列は 4 規定列と `ramp`（`u_min + (u_max - u_min) * ((step % 100) / 99)`）。`--steps` は `--params`・`--step-count`（値が 0 でも）と併用できず、`--steps`・`--sequence` の重複指定も不可、`--sequence` は `--steps` が必要・未知の列は使い方の誤りで終了コード 2。不正な物理（駆動先重複・入力==駆動先・変位の範囲外など）は `InvalidSpec`（2）、積分が非有限になったら `NonFiniteState`（1）で、積分記録は出さない。
 
 Sigil 参照実装は、`karakuri-spec` v2 JSON と任意のパラメータ上書き JSON（省略時は各パラメータの `default` 値）・`--step-count`（省略時は `0`）を受け取り、デフォーマ（変換・ワープ）を評価して `FrameDrawList` 相当を決定的な正規 JSON（キー UTF-8 バイト辞書順、compact、`-0.0` → `0.0`）として標準出力へ出力する。
 

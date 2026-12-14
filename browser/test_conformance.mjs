@@ -648,4 +648,47 @@ test('チェッカと実行部: verified の仕様は、規定の入力列 4 種
   }
 });
 
+
+// ---- レビュー対応: 入力範囲が 0 を含まないときの impulse_max、物理記録の上限（1024 件）と適合 ----
+
+test('impulse_max の静止値は 0 を入力パラメータの宣言範囲に収めた値（範囲が 0 を含まなくてもハーネスが set_params で落ちない）', () => {
+  assert.equal(physicsSequenceInput('impulse_max', 0, 5, 30), 30);
+  assert.equal(physicsSequenceInput('impulse_max', 1, 5, 30), 5);
+  assert.equal(physicsSequenceInput('impulse_max', 1, -30, -5), -5);
+  assert.equal(physicsSequenceInput('impulse_max', 1, -30, 30), 0);
+  const path = signedDoc((s) => {
+    const q = s.parameters.find((x) => x.id === 'head_yaw');
+    q.min = 5;
+    q.default = 5;
+  });
+  const doc = JSON.parse(readFileSync(path, 'utf8'));
+  for (const seq of PHYSICS_SEQUENCES) {
+    const r = referencePhysicsTrace(reference, path, 40, seq);
+    const a = backendPhysicsTrace(doc, 40, seq);
+    assert.equal(comparePhysics(doc, a, r).ok, true, seq);
+  }
+  const r = referencePhysicsTrace(reference, path, 4, 'impulse_max');
+  assert.deepEqual(r.physics[0].steps.map((s) => s.input), [30, 5, 5, 5]);
+  // チェッカの入力列も同じ静止値（verified のまま。範囲外の入力で積分しない）
+  assert.notEqual(spawnSync(checker, [path], { encoding: 'utf8' }).status, 2);
+});
+
+test('物理記録の上限（1024 件）: 古い飽和が落ちても、seq から落ちた件数と総数を求めて保持範囲を完全一致で比べられる', () => {
+  const ref = referencePhysicsTrace(reference, saturatingPath, 700, 'step_max');
+  assert.ok(ref.saturations.length > 1024, `参照の飽和が 1024 件を超える（${ref.saturations.length}）`);
+  const run = backendPhysicsRun(satDoc, 700, 'step_max');
+  assert.equal(run.trace.saturations.length, 1024);
+  assert.ok(run.saturation_offset > 0);
+  assert.equal(run.saturation_total, ref.saturations.length);
+  assert.equal(run.saturation_offset + run.trace.saturations.length, ref.saturations.length);
+  // 整列せずに比べると（積分が一致していても）不合格になる。整列すれば合格
+  assert.equal(comparePhysics(satDoc, run.trace, ref).ok, false);
+  const aligned = { ...ref, saturations: ref.saturations.slice(run.saturation_offset) };
+  assert.equal(comparePhysics(satDoc, run.trace, aligned).ok, true);
+  // 保持範囲の中身が違えば整列後も不合格
+  const bad = clone(run.trace);
+  bad.saturations[10].step += 1;
+  assert.equal(comparePhysics(satDoc, bad, aligned).ok, false);
+});
+
 console.log(`conformance: ${passed} tests passed`);

@@ -376,7 +376,7 @@ grep -q '"sequence":"step_max"' "$tmp/ref_phys1.json"
 grep -q '"step_count":60' "$tmp/ref_phys1.json"
 "$reference" "$tmp/sample1.json" --steps 20 --sequence ramp | grep -q '"sequence":"ramp"'
 "$reference" "$tmp/physics_saturating.json" --steps 20 | grep -q '"limit":"max_acceleration"'
-for bad in "--steps 0" "--steps x" "--steps 3 --sequence nope" "--sequence ramp" "--steps 3 --step-count 1"; do
+for bad in "--steps 0" "--steps x" "--steps 3 --sequence nope" "--sequence ramp" "--steps 3 --step-count 1" "--steps 3 --step-count 0" "--steps 3 --steps 4" "--steps 3 --sequence ramp --sequence step_min"; do
   set +e
   # shellcheck disable=SC2086
   out=$("$reference" "$tmp/sample1.json" $bad)

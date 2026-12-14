@@ -2000,6 +2000,13 @@ fn physics_seq_input(seq_id: String, step: Int, u_min: Float, u_max: Float) -> F
     if step == 0 {
       return u_max;
     }
+    // 静止値: 0 を入力パラメータの宣言範囲 [u_min, u_max] に収めた値（範囲が 0 を含まなくても set_params が受理する値）
+    if 0.0 < u_min {
+      return u_min;
+    }
+    if 0.0 > u_max {
+      return u_max;
+    }
     return 0.0;
   }
   if seq_id == "ramp" {
@@ -2495,6 +2502,8 @@ pub fn main() -> Int
   let mut step_count = 0;
   let mut trace_steps = -1;
   let mut seq_id = "";
+  let mut seen_step_count = false;
+  let mut seen_steps = false;
   let mut idx = 1;
   while idx < args.len() {
     let mut flag = "";
@@ -2521,6 +2530,7 @@ pub fn main() -> Int
       idx = idx + 2;
     } else {
       if flag == "--step-count" {
+        seen_step_count = true;
         if idx + 1 >= args.len() {
           let out = error_output("UsageError", "", "--step-count には非負整数が必要", 2);
           console.log(&out.json);
@@ -2548,6 +2558,13 @@ pub fn main() -> Int
         idx = idx + 2;
       } else {
         if flag == "--steps" {
+        if seen_steps {
+          let out = error_output("UsageError", "", "同じ引数を 2 回指定できない", 2);
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+        seen_steps = true;
           if idx + 1 >= args.len() {
             let out = error_output("UsageError", "", "--steps には正の整数が必要", 2);
             console.log(&out.json);
@@ -2581,6 +2598,12 @@ pub fn main() -> Int
           idx = idx + 2;
         } else {
           if flag == "--sequence" {
+            if seq_id != "" {
+              let out = error_output("UsageError", "", "同じ引数を 2 回指定できない", 2);
+              console.log(&out.json);
+              process.exit(out.code);
+              return out.code;
+            }
             if idx + 1 >= args.len() {
               let out = error_output("UsageError", "", "--sequence には入力列の識別子が必要", 2);
               console.log(&out.json);
@@ -2610,7 +2633,7 @@ pub fn main() -> Int
     process.exit(out.code);
     return out.code;
   }
-  if trace_steps >= 0 && (has_params || step_count != 0) {
+  if trace_steps >= 0 && (has_params || seen_step_count) {
     let out = error_output("UsageError", "", "--steps は --params・--step-count と同時に指定できない", 2);
     console.log(&out.json);
     process.exit(out.code);
