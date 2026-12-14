@@ -1,6 +1,6 @@
 // Karakuri 段 2-4: 適合試験ランナー（Node.js 用）。
 // 使い方: node browser/run_conformance.mjs <spec.json> --checker <チェッカ> --reference <参照実装> [--params <JSON>]... [--steps 0,1,5]
-//   --params は JSON オブジェクト文字列（例 '{"head_yaw":15,"hair_sway":0.5}'）。複数指定可。既定値・全パラメータ最小値・最大値の組は常に使う。
+//   --params は JSON オブジェクト文字列（例 '{"head_yaw":15}'）。複数指定可。既定値・全パラメータ最小値・最大値の組は常に使う。
 // 終了コード: 0 = 全件合格、1 = 不合格（理由を標準出力へ）、2 = 前段ゲートで拒否（チェッカが verified でない）または使い方の誤り。
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { compareFrames, formatFailure } from './karakuri-conformance.mjs';
+import { PHYSICS_SEQUENCES, compareFrames, comparePhysics, formatFailure, physicsSequenceInput } from './karakuri-conformance.mjs';
 import { createBackend } from './karakuri-backend.mjs';
 
 const enc = new TextEncoder();
@@ -32,13 +32,23 @@ export function sampleAssets(specDoc) {
   return out;
 }
 
-/** 仕様から決まるパラメータの組: 既定値（空）・全最小・全最大に、呼び出し側が渡した代表点を足す。 */
+/** 物理が駆動するパラメータ（駆動先）の ID 集合。`set_params` では設定できない（ADR 0003 決定 1。違反種別 physics_driven）。 */
+export function drivenParamIds(specDoc) {
+  return new Set(specDoc.spec.physics.map((p) => p.target_param_id));
+}
+
+/**
+ * 仕様から決まるパラメータの組: 既定値（空）・全最小・全最大に、呼び出し側が渡した代表点を足す。
+ * 物理の駆動先は設定できないので、どの組からも外す（駆動先の値は物理の積分が決める。物理の適合は runPhysicsConformance が見る）。
+ */
 export function paramCases(specDoc, extra = []) {
-  const ps = specDoc.spec.parameters;
+  const driven = drivenParamIds(specDoc);
+  const ps = specDoc.spec.parameters.filter((p) => !driven.has(p.id));
+  const strip = (params) => Object.fromEntries(Object.entries(params).filter(([k]) => !driven.has(k)));
   const cases = [{ label: 'default', params: {} }];
   cases.push({ label: 'all-min', params: Object.fromEntries(ps.map((p) => [p.id, p.min])) });
   cases.push({ label: 'all-max', params: Object.fromEntries(ps.map((p) => [p.id, p.max])) });
-  extra.forEach((params, i) => cases.push({ label: `extra${i}`, params }));
+  extra.forEach((params, i) => cases.push({ label: `extra${i}`, params: strip(params) }));
   return cases;
 }
 
@@ -72,6 +82,106 @@ function backendFrame(specDoc, params, stepCount) {
   return f.value;
 }
 
+/** 参照実装の物理の積分記録（--steps <N> --sequence <ID>）。 */
+export function referencePhysicsTrace(referencePath, specPath, steps, sequence) {
+  const r = spawnSync(referencePath, [specPath, '--steps', String(steps), '--sequence', sequence], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  if (r.status !== 0) throw new Error(`参照実装が失敗（終了コード ${r.status}）: ${r.stdout.slice(0, 300)}`);
+  return JSON.parse(r.stdout);
+}
+
+/**
+ * バックエンドで物理を積分し、参照実装と同じ形の記録にする。入力は固定入力列で `set_params` し（物理の駆動先でない入力パラメータだけ）、
+ * `step` を呼び、`physics_state`・`physics_log` を読む。
+ */
+export function backendPhysicsTrace(specDoc, steps, sequence) {
+  return backendPhysicsRun(specDoc, steps, sequence).trace;
+}
+
+/** backendPhysicsTrace と同じ手順で積分し、最後の `frame()` も返す。 */
+export function backendPhysicsRun(specDoc, steps, sequence) {
+  const be = createBackend();
+  const l = be.load(specDoc, sampleAssets(specDoc));
+  if (!l.ok) throw new Error(`バックエンド load 失敗: ${JSON.stringify(l.error)}`);
+  const h = l.value;
+  const s = specDoc.spec;
+  const driven = new Set(s.physics.map((p) => p.target_param_id));
+  const inputs = [...new Set(s.physics.map((p) => p.input_param_id))].filter((id) => !driven.has(id));
+  const range = new Map(s.parameters.map((p) => [p.id, p]));
+  const phys = s.physics.map((p) => ({ id: p.id, steps: [] }));
+  for (let n = 0; n < steps; n++) {
+    const params = {};
+    for (const id of inputs) params[id] = physicsSequenceInput(sequence, n, range.get(id).min, range.get(id).max);
+    if (inputs.length > 0) {
+      const sp = be.set_params(h, params);
+      if (!sp.ok) throw new Error(`バックエンド set_params 失敗: ${JSON.stringify(sp.error)}`);
+    }
+    const st = be.step(h, s.step_dt);
+    if (!st.ok) throw new Error(`バックエンド step 失敗: ${JSON.stringify(st.error)}`);
+    h.physics_state.forEach((e, i) => phys[i].steps.push({ acc: e.acceleration, input: e.input, pos: e.position, step: n, vel: e.velocity }));
+  }
+  const f = be.frame(h);
+  if (!f.ok) throw new Error(`バックエンド frame 失敗: ${JSON.stringify(f.error)}`);
+  return {
+    trace: {
+      format: 'karakuri-physics-trace',
+      physics: phys,
+      saturations: h.physics_log.map((e) => ({ limit: e.limit, physics_id: e.physics_id, step: e.step })),
+      sequence,
+      spec_digest: h.spec_digest,
+      step_count: steps,
+      version: 1,
+    },
+    frame: f.value,
+  };
+}
+
+/**
+ * 参照実装の積分記録の最後のステップから、同じ時点のパラメータ値を作る（駆動先は最後の変位、駆動先でない入力は最後の入力列の値）。
+ * これを `--params` で参照実装の frame に渡すと、物理の積分結果が frame() にどう現れるかを参照側でも作れる。
+ */
+export function paramsAfterPhysics(specDoc, trace, sequence) {
+  const s = specDoc.spec;
+  const driven = drivenParamIds(specDoc);
+  const range = new Map(s.parameters.map((p) => [p.id, p]));
+  const last = trace.step_count - 1;
+  const params = {};
+  for (const p of s.physics) {
+    if (!driven.has(p.input_param_id)) params[p.input_param_id] = physicsSequenceInput(sequence, last, range.get(p.input_param_id).min, range.get(p.input_param_id).max);
+  }
+  trace.physics.forEach((pt, i) => {
+    params[s.physics[i].target_param_id] = pt.steps[pt.steps.length - 1].pos;
+  });
+  return params;
+}
+
+/**
+ * 物理の適合試験。前段ゲート → 規定の入力列 5 種 × 長さ 2 種（validation.physics_steps と、その十倍）を比べる。
+ * `tamper`（試験用）は、バックエンド側の記録を比較前に書き換える関数 `(trace, caseInfo) => trace`。
+ * 戻り値: `{ ok, stage: 'gate' | 'compare', gate, cases: [{label, steps, ok, failures}] }`
+ */
+export function runPhysicsConformance(specPath, { checker, reference, tamper = null } = {}) {
+  const g = gate(specPath, checker);
+  if (!g.ok) return { ok: false, stage: 'gate', gate: g, cases: [] };
+  const specDoc = JSON.parse(readFileSync(specPath, 'utf8'));
+  const base = specDoc.spec.validation.physics_steps;
+  const dir = mkdtempSync(join(tmpdir(), 'karakuri-physics-conformance-'));
+  const cases = [];
+  for (const seq of PHYSICS_SEQUENCES) {
+    for (const n of [base, base * 10]) {
+      const r = referencePhysicsTrace(reference, specPath, n, seq);
+      const run = backendPhysicsRun(specDoc, n, seq);
+      const a = tamper ? tamper(structuredClone(run.trace), { label: seq, steps: n }) : run.trace;
+      const c = comparePhysics(specDoc, a, r);
+      cases.push({ label: seq, steps: n, ok: c.ok, failures: c.failures });
+      // 積分の結果が frame() に現れること（駆動先の値を参照実装の frame に渡して比べる。step_count も同じ）
+      const rf = referenceFrame(reference, specPath, paramsAfterPhysics(specDoc, r, seq), n, dir);
+      const fc = compareFrames(specDoc, run.frame, rf);
+      cases.push({ label: `frame:${seq}`, steps: n, ok: fc.ok, failures: fc.failures });
+    }
+  }
+  return { ok: cases.every((c) => c.ok), stage: 'compare', gate: g, cases };
+}
+
 /**
  * 適合試験の全体。前段ゲート → 全ケース（パラメータの組 × ステップ数）の比較。
  * `tamper`（試験用）は、バックエンド出力を比較前に書き換える関数 `(frame, caseInfo) => frame`。
@@ -83,8 +193,11 @@ export function runConformance(specPath, { checker, reference, extraParams = [],
   const specDoc = JSON.parse(readFileSync(specPath, 'utf8'));
   const dir = mkdtempSync(join(tmpdir(), 'karakuri-conformance-'));
   const cases = [];
+  // 物理のある仕様では、step() が駆動先の値を積分で動かすため、参照実装の frame（--step-count は物理を進めない）と比べられるのは step 0 だけ。
+  // step > 0 の frame は runPhysicsConformance が、積分記録から作った駆動先の値で比べる。
+  const frameSteps = specDoc.spec.physics.length > 0 ? steps.filter((n) => n === 0) : steps;
   for (const pc of paramCases(specDoc, extraParams)) {
-    for (const n of steps) {
+    for (const n of frameSteps) {
       const r = referenceFrame(reference, specPath, pc.params, n, dir);
       let a = backendFrame(specDoc, pc.params, n);
       if (tamper) a = tamper(structuredClone(a), { label: pc.label, steps: n });
@@ -118,7 +231,13 @@ function main(argv) {
     for (const f of c.failures) console.log(`  ${formatFailure(f)}`);
   }
   console.log(res.ok ? `適合試験 合格（${res.cases.length} ケース）` : '適合試験 不合格');
-  return res.ok ? 0 : 1;
+  const phys = runPhysicsConformance(specPath, opt);
+  for (const c of phys.cases) {
+    console.log(`${c.ok ? '合格' : '不合格'}: 物理 入力列=${c.label} ステップ数=${c.steps}`);
+    for (const f of c.failures) console.log(`  ${formatFailure(f)}`);
+  }
+  console.log(phys.ok ? `物理の適合試験 合格（${phys.cases.length} ケース）` : '物理の適合試験 不合格');
+  return res.ok && phys.ok ? 0 : 1;
 }
 
 function usage() {

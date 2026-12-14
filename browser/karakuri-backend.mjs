@@ -570,6 +570,19 @@ function checkInternal(s) {
     if (!(p.max_displacement > 0) || !(p.max_velocity > 0) || !(p.max_acceleration > 0)) return bad(p.id, `物理の max_* は正である必要がある: ${p.id}`);
     if (!paramById.has(p.input_param_id) || !paramById.has(p.target_param_id)) return bad(p.id, `物理が未知のパラメータを参照: ${p.id}`);
   }
+  // 駆動先の規則（ADR 0003 決定 1。チェッカの静的検査 physics_targets と同じ規則。仕様の段階で実行時の範囲外を防ぐ）
+  const drivenBy = new Map();
+  for (const p of s.physics) {
+    if (p.input_param_id === p.target_param_id) return bad(p.id, `物理の input_param_id と target_param_id が同じパラメータ: ${p.id}`);
+    if (drivenBy.has(p.target_param_id)) {
+      return bad(p.id, `駆動先パラメータが複数の物理で重複している: ${p.target_param_id}（${drivenBy.get(p.target_param_id)} と ${p.id}）`);
+    }
+    drivenBy.set(p.target_param_id, p.id);
+    const tp = paramById.get(p.target_param_id);
+    if (!(-p.max_displacement >= tp.min && p.max_displacement <= tp.max)) {
+      return bad(p.id, `区間 [-max_displacement, max_displacement] が駆動先 ${tp.id} の宣言範囲 [min, max] の部分集合でない: ${p.id}`);
+    }
+  }
   if (!(s.invariants.max_stretch_ratio > 1)) return bad('spec.invariants.max_stretch_ratio', 'invariants.max_stretch_ratio は 1.0 より大きい必要がある');
   for (const o of s.invariants.order_invariants) {
     if (!partIds.has(o.front_part_id) || !partIds.has(o.back_part_id)) {
@@ -749,6 +762,26 @@ export function createBackend() {
       step_count: { get() { return stateOrThrow(this).stepCount; }, enumerable: true },
       /** 読み取り専用の拒否ログ（古い順の凍結配列。取得のたびに新しい配列を返す）。 */
       rejection_log: { get() { return Object.freeze(stateOrThrow(this).log.slice()); }, enumerable: true },
+      /** 読み取り専用の物理の現在の状態（宣言順の凍結配列。取得のたびに新しい配列を返す）。適合試験の比較に使う。 */
+      physics_state: {
+        get() {
+          const st = stateOrThrow(this);
+          return Object.freeze(
+            st.spec.physics.map((p, i) =>
+              Object.freeze({
+                physics_id: p.id,
+                input: st.phys[i].u,
+                position: st.phys[i].x,
+                velocity: st.phys[i].v,
+                acceleration: st.phys[i].a,
+              }),
+            ),
+          );
+        },
+        enumerable: true,
+      },
+      /** 読み取り専用の物理記録（飽和したステップの古い順の凍結配列。取得のたびに新しい配列を返す）。 */
+      physics_log: { get() { return Object.freeze(stateOrThrow(this).physLog.slice()); }, enumerable: true },
     }),
   );
 
@@ -844,6 +877,13 @@ export function createBackend() {
         stepCount: 0,
         log: [],
         logSeq: 0,
+        // 物理（ADR 0003 決定 1）: 宣言順の状態。位置・速度の初期値は 0.0、加速度は直近のステップの飽和後の値（初期 0.0）
+        driven: new Map(s.physics.map((p, i) => [p.target_param_id, i])),
+        physInput: s.physics.map((p) => paramIndex.get(p.input_param_id)),
+        physTarget: s.physics.map((p) => paramIndex.get(p.target_param_id)),
+        phys: s.physics.map(() => ({ x: 0, v: 0, a: 0, u: 0 })),
+        physLog: [],
+        physLogSeq: 0,
       };
       return ok(createHandle(state));
     } catch (e) {
@@ -878,7 +918,10 @@ export function createBackend() {
         continue;
       }
       const decl = st.spec.parameters[idx];
-      if (typeof value !== 'number') {
+      if (st.driven.has(id)) {
+        // 物理が駆動するパラメータは、他の駆動（set_params）と排他。値の良し悪しに依らず部分適用せず拒否する。
+        violations.push({ param_id: id, kind: 'physics_driven', value: typeof value === 'number' ? value : null, value_text: text, min: decl.min, max: decl.max });
+      } else if (typeof value !== 'number') {
         violations.push({ param_id: id, kind: 'invalid_type', value: null, value_text: text, min: decl.min, max: decl.max });
       } else if (!Number.isFinite(value)) {
         violations.push({ param_id: id, kind: 'non_finite', value, value_text: text, min: decl.min, max: decl.max });
@@ -925,8 +968,49 @@ export function createBackend() {
     if (st.stepCount >= Number.MAX_SAFE_INTEGER) {
       return fail('StepError', 'NonFiniteState', { target: 'step_count', reason: 'step_count が安全な整数の上限に達した' });
     }
+    // 物理の積分（ADR 0003 決定 1）。入力 u は、このステップの開始時点のパラメータ値の写しから読む。
+    // 1 つでも非有限なら、状態・パラメータ値・物理記録・step_count のどれも変えずに失敗を閉じる。
+    const n = st.stepCount; // 積分ステップ番号（0 始まり。チェッカの step・参照実装の step と同じ）
+    const next = [];
+    const sats = [];
+    for (let i = 0; i < st.spec.physics.length; i += 1) {
+      const p = st.spec.physics[i];
+      const cur = st.phys[i];
+      const u = st.values[st.physInput[i]];
+      const aRaw = ((0 - p.stiffness) * cur.x - p.damping * cur.v + p.input_gain * u) / p.mass;
+      if (!Number.isFinite(aRaw)) return nonFiniteState(p.id, '物理の加速度が非有限（オーバーフロー/NaN）');
+      let a = aRaw;
+      if (aRaw > p.max_acceleration) { a = p.max_acceleration; sats.push([i, 'max_acceleration', aRaw, p.max_acceleration]); }
+      if (aRaw < -p.max_acceleration) { a = -p.max_acceleration; sats.push([i, 'max_acceleration', aRaw, p.max_acceleration]); }
+      const vRaw = cur.v + p.dt * a;
+      if (!Number.isFinite(vRaw)) return nonFiniteState(p.id, '物理の速度が非有限（オーバーフロー/NaN）');
+      let v = vRaw;
+      if (vRaw > p.max_velocity) { v = p.max_velocity; sats.push([i, 'max_velocity', vRaw, p.max_velocity]); }
+      if (vRaw < -p.max_velocity) { v = -p.max_velocity; sats.push([i, 'max_velocity', vRaw, p.max_velocity]); }
+      const xRaw = cur.x + p.dt * v;
+      if (!Number.isFinite(xRaw)) return nonFiniteState(p.id, '物理の変位が非有限（オーバーフロー/NaN）');
+      let x = xRaw;
+      if (xRaw > p.max_displacement) { x = p.max_displacement; sats.push([i, 'max_displacement', xRaw, p.max_displacement]); }
+      if (xRaw < -p.max_displacement) { x = -p.max_displacement; sats.push([i, 'max_displacement', xRaw, p.max_displacement]); }
+      next.push({ x, v, a, u });
+    }
+    for (let i = 0; i < next.length; i += 1) {
+      st.phys[i] = { x: nz(next[i].x), v: nz(next[i].v), a: nz(next[i].a), u: next[i].u };
+      st.values[st.physTarget[i]] = next[i].x;
+    }
+    for (const [i, limit, raw, bound] of sats) {
+      st.physLogSeq += 1;
+      st.physLog.push(
+        Object.freeze({ seq: st.physLogSeq, step: n, physics_id: st.spec.physics[i].id, limit, raw, bound }),
+      );
+      if (st.physLog.length > LOG_LIMIT) st.physLog.shift();
+    }
     st.stepCount += 1;
     return ok(undefined);
+  }
+
+  function nonFiniteState(physicsId, detail) {
+    return fail('StepError', 'NonFiniteState', { target: physicsId, reason: `${detail}: ${physicsId}` });
   }
 
   function paramValue(st, id) {

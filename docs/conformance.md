@@ -34,9 +34,20 @@ node browser/run_conformance.mjs <spec.json> --checker <チェッカ> --referenc
 | `a` または `r` が非有限（`NaN`・`±Infinity`）・数値でない | 許容誤差に関わらず無条件で不合格 |
 | `commands` の列の順序（タイブレーク規則を含む）・件数 | 完全一致（インデックスごとに `part_id` が一致すること） |
 | `part_id`・`asset_id`・`asset_sha256`・`triangles`・`spec_digest`・`step_count`・`opacity`・`uvs`、欄の集合 | 完全一致（`opacity`・`uvs` は仕様からそのまま写る値で、許容誤差の対象にしない） |
-| `tolerances.parameter_value`・`tolerances.physics_output` | **使わない**。`FrameDrawList` にパラメータ値・物理出力が現れない段 2 では比較対象が無い。段 3 の物理適合が同じ形式で使う。比較対象をここで発明しない |
+| `tolerances.parameter_value` | **使わない**（比較対象が無い） |
+| `tolerances.physics_output` | **物理の適合**（§6）が使う。`frame` の比較には使わない |
 
 不合格の出力は、パーツ・欄・実測値・参照値・許容誤差（上限 `abs + rel * |r|`）を 1 行ずつ示す（`formatFailure`）。
+
+## 6. 物理の適合（段 3-1）
+
+`runPhysicsConformance`（`browser/run_conformance.mjs`）は、前段ゲート（チェッカ `verified`）を通った仕様について、参照実装の積分記録（`--steps`）とバックエンドの物理の状態（`handle.physics_state` / `physics_log`。`FrameDrawList` には速度・加速度が無いための読み取り専用プロパティ）を**ステップごと**に比べる。
+
+- 入力列: `step_max` / `step_min` / `impulse_max` / `oscillate_full` / `ramp` の 5 種 × 長さ 2 種（`validation.physics_steps` とその 10 倍）。
+- 変位・速度・加速度: `tolerances.physics_output` の `|a - r| <= abs + rel * |r|`。非有限は無条件で不合格。
+- 入力値・ステップ番号・件数・物理 ID・`step_count`・`sequence`・`spec_digest`・欄の集合・**飽和記録（ステップ・物理 ID・上限の種別）**は完全一致。
+- `frame` の比較は、物理のある仕様では `step 0` だけ（駆動先は `set_params` で設定できない）。`step > 0` の描画は、積分記録から求めた駆動先の値で参照実装が作った `frame` とバックエンドの `frame` を比べる `frame:<列>` ケースで見る。ハーネスは駆動先パラメータを `set_params` の組から除く。
+- 意図的破壊（`browser/test_conformance.mjs`）: 許容誤差の超過・飽和順序の入れ替え・NaN/Infinity・飽和記録や入力値の不一致は不合格。チェッカの上限検査の反例と実行部の最初の飽和が、同じステップ・同じ上限で起きることも試験で固定する。
 
 ## 3. 意図的破壊ケース（`browser/test_conformance.mjs`）
 

@@ -1,16 +1,18 @@
 // Karakuri 段 2-4: 適合試験（参照実装とブラウザバックエンドの自動比較）の試験。
-// 使い方: node browser/test_conformance.mjs <サンプル JSON> <チェッカ> <参照実装> <タイブレーク JSON> <反例仕様 JSON> <未検証仕様 JSON>
+// 使い方: node browser/test_conformance.mjs <サンプル JSON> <チェッカ> <参照実装> <タイブレーク JSON> <反例仕様 JSON> <未検証仕様 JSON> <物理連鎖 JSON> <物理飽和 JSON>
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { compareFrames, formatFailure, readTolerances, withinTolerance } from './karakuri-conformance.mjs';
-import { createBackend, specDigest } from './karakuri-backend.mjs';
-import { gate, runConformance, sampleAssets } from './run_conformance.mjs';
+import { PHYSICS_SEQUENCES, compareFrames, comparePhysics, formatFailure, physicsSequenceInput, readPhysicsTolerance, readTolerances, withinTolerance } from './karakuri-conformance.mjs';
+import { canonicalSpecJson, createBackend, specDigest } from './karakuri-backend.mjs';
+import { backendPhysicsRun, backendPhysicsTrace, gate, paramsAfterPhysics, referencePhysicsTrace, runConformance, runPhysicsConformance, sampleAssets } from './run_conformance.mjs';
 
-const [samplePath, checker, reference, tiebreakPath, counterexamplePath, unverifiedPath] = process.argv.slice(2);
-assert.ok(unverifiedPath, '使い方: node test_conformance.mjs <サンプル> <チェッカ> <参照実装> <タイブレーク> <反例仕様> <未検証仕様>');
+const [samplePath, checker, reference, tiebreakPath, counterexamplePath, unverifiedPath, chainPath, saturatingPath] = process.argv.slice(2);
+assert.ok(saturatingPath, '使い方: node test_conformance.mjs <サンプル> <チェッカ> <参照実装> <タイブレーク> <反例仕様> <未検証仕様> <物理連鎖> <物理飽和>');
 const SAMPLE = JSON.parse(readFileSync(samplePath, 'utf8'));
 const RUNNER = fileURLToPath(new URL('./run_conformance.mjs', import.meta.url));
 const clone = (v) => structuredClone(v);
@@ -27,15 +29,17 @@ function test(name, fn) {
   console.log(`ok: ${name}`);
 }
 
+// hair_sway は物理の駆動先で set_params では設定できない（ADR 0003 決定 1）ので、代表点は head_yaw だけにする（駆動先を含めても runner が外す）
 const OPTS = { checker, reference, extraParams: [{ head_yaw: 15, hair_sway: 0.5 }, { head_yaw: -12.5, hair_sway: 0.0001 }] };
 
 // ---- 正常系: 参照実装 vs バックエンド -------------------------------------------------------------
 
-test('正常系: サンプル仕様が全パラメータの組 × ステップ数 0・1・5 で合格する', () => {
+test('正常系: サンプル仕様が全パラメータの組で合格する（物理のある仕様の frame の比較は step 0 だけ。step > 0 は物理の適合が見る）', () => {
   const res = runConformance(samplePath, OPTS);
   assert.equal(res.stage, 'compare');
   assert.equal(res.gate.verdict, 'verified');
-  assert.equal(res.cases.length, 5 * 3);
+  assert.equal(res.cases.length, 5 * 1);
+  assert.deepEqual([...new Set(res.cases.map((c) => c.steps))], [0]);
   for (const c of res.cases) assert.deepEqual(c.failures, [], `${c.label}/${c.steps}`);
   assert.equal(res.ok, true);
 });
@@ -50,10 +54,11 @@ test('正常系: タイブレークが効く仕様（draw_order 同点）も合�
   assert.deepEqual(be.frame(h).value.commands.map((c) => c.part_id), ['part_z', 'part_a', 'part_b']);
 });
 
-test('CLI: 合格で終了コード 0', () => {
+test('CLI: 合格で終了コード 0（frame と物理の両方の適合試験を流す）', () => {
   const r = spawnSync('node', [RUNNER, samplePath, '--checker', checker, '--reference', reference], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /適合試験 合格/);
+  assert.match(r.stdout, /物理の適合試験 合格（20 ケース）/);
 });
 
 // ---- 前段ゲート -----------------------------------------------------------------------------------
@@ -270,7 +275,7 @@ test('許容誤差の出所: 仕様の conformance 節を変えると同じ出�
   const dloose = clone(SAMPLE);
   dloose.spec.conformance.tolerances.draw_order = { abs: 1e-6, rel: 0 };
   assert.equal(compareFrames(dloose, d, R).ok, true);
-  // 使わない許容誤差（parameter_value・physics_output）を変えても合否は変わらない（段 2 では比較対象が無い）
+  // frame の比較に使わない許容誤差（parameter_value・physics_output）を変えても合否は変わらない（physics_output は comparePhysics が使う）
   const unused = clone(SAMPLE);
   unused.spec.conformance.tolerances.parameter_value = { abs: 1e9, rel: 1e9 };
   unused.spec.conformance.tolerances.physics_output = { abs: 1e9, rel: 1e9 };
@@ -315,8 +320,331 @@ test('統合: バックエンド出力の改ざん（超過・入替・NaN）は
   for (const [name, tamper] of Object.entries(tampers)) {
     const res = runConformance(samplePath, { ...OPTS, steps: [0, 5], tamper });
     assert.equal(res.ok, false, name);
-    assert.equal(res.cases.length, 5 * 2);
+    assert.equal(res.cases.length, 5); // 物理のある仕様の frame の比較は step 0 だけ
     assert.ok(res.cases.every((c) => !c.ok), `${name}: 全ケースで不合格`);
+  }
+});
+
+
+// ---- 段 3-1: 物理の適合（ADR 0003 決定 1。参照実装の積分記録とバックエンドの物理の状態を、ステップごとに physics_output の許容誤差で比べる） ----
+
+const ptol = readPhysicsTolerance(SAMPLE);
+const tmpDir = mkdtempSync(join(tmpdir(), 'karakuri-physics-test-'));
+const chainDoc = JSON.parse(readFileSync(chainPath, 'utf8'));
+const satDoc = JSON.parse(readFileSync(saturatingPath, 'utf8'));
+
+test('物理の適合: サンプルが規定の入力列 4 種 + ランプ × 長さ 2 種（physics_steps と十倍）× trace・frame で合格する', () => {
+  const res = runPhysicsConformance(samplePath, OPTS);
+  assert.equal(res.stage, 'compare');
+  assert.equal(res.ok, true, JSON.stringify(res.cases.filter((c) => !c.ok).map((c) => [c.label, c.steps, c.failures.slice(0, 2)])));
+  const base = SAMPLE.spec.validation.physics_steps;
+  assert.equal(res.cases.length, PHYSICS_SEQUENCES.length * 2 * 2);
+  assert.deepEqual([...new Set(res.cases.map((c) => c.steps))].sort((a, b) => a - b), [base, base * 10]);
+  assert.ok(base * 10 >= 10 * base, '長い列は physics_steps の十倍以上');
+  assert.deepEqual(PHYSICS_SEQUENCES, ['step_max', 'step_min', 'impulse_max', 'oscillate_full', 'ramp']);
+});
+
+test('物理の適合: 連鎖（物理 A の駆動先が物理 B の入力）も参照実装と一致する（入力は各ステップ開始時点の値の写し）', () => {
+  const res = runPhysicsConformance(chainPath, OPTS);
+  assert.equal(res.ok, true, JSON.stringify(res.cases.filter((c) => !c.ok).map((c) => [c.label, c.steps, c.failures.slice(0, 2)])));
+  // 連鎖が実際に効いている（B の入力は A の変位。固定入力列ではない）
+  const tr = backendPhysicsTrace(chainDoc, 20, 'step_max');
+  assert.equal(tr.physics.length, 2);
+  for (let n = 1; n < 20; n++) assert.equal(tr.physics[1].steps[n].input, tr.physics[0].steps[n - 1].pos, `ステップ ${n} の B の入力は、前のステップの A の変位`);
+  assert.equal(tr.physics[1].steps[0].input, 0, 'ステップ 0 の B の入力は駆動先の default（0.0）');
+});
+
+test('物理の適合: 参照実装の入力列は仕様の式どおり（ramp は周期 100 の 99 等分、長さに依らず同じ値列）', () => {
+  const r = referencePhysicsTrace(reference, samplePath, 250, 'ramp');
+  const ins = r.physics[0].steps.map((s) => s.input);
+  assert.equal(ins[0], -30);
+  assert.equal(ins[99], 30);
+  assert.equal(ins[100], -30);
+  assert.equal(ins[50], -30 + 60 * (50 / 99));
+  const r2 = referencePhysicsTrace(reference, samplePath, 120, 'ramp');
+  assert.deepEqual(r2.physics[0].steps.map((s) => s.input), ins.slice(0, 120));
+  for (const [seq, want] of [['step_max', 30], ['step_min', -30]]) assert.ok(referencePhysicsTrace(reference, samplePath, 5, seq).physics[0].steps.every((s) => s.input === want));
+  assert.deepEqual(referencePhysicsTrace(reference, samplePath, 4, 'impulse_max').physics[0].steps.map((s) => s.input), [30, 0, 0, 0]);
+  assert.deepEqual(referencePhysicsTrace(reference, samplePath, 4, 'oscillate_full').physics[0].steps.map((s) => s.input), [30, -30, 30, -30]);
+  assert.equal(r.step_count, 250);
+  assert.equal(r.sequence, 'ramp');
+  assert.deepEqual(Object.keys(r), ['format', 'physics', 'saturations', 'sequence', 'spec_digest', 'step_count', 'version']);
+});
+
+test('物理の適合: 参照実装は不正な指定・仕様を閉じて拒否する（使い方の誤りは 2、非有限は 1。出力に積分記録を出さない）', () => {
+  const run = (args) => spawnSync(reference, args, { encoding: 'utf8' });
+  for (const args of [[samplePath, '--steps', '0'], [samplePath, '--steps', 'x'], [samplePath, '--steps', '3', '--sequence', 'nope'], [samplePath, '--sequence', 'ramp'], [samplePath, '--steps', '3', '--step-count', '1']]) {
+    const r = run(args);
+    assert.equal(r.status, 2, args.join(' '));
+    assert.match(r.stdout, /"error":"UsageError"/);
+    assert.ok(!r.stdout.includes('karakuri-physics-trace'));
+  }
+  // 駆動先が重複する仕様（フレーム評価は受理するが、積分は拒否する）
+  const dup = signedDoc((s) => { s.physics.push({ ...clone(s.physics[0]), id: 'phys_dup' }); });
+  const rd = run([dup, '--steps', '3']);
+  assert.equal(rd.status, 2);
+  assert.match(rd.stdout, /"error":"InvalidSpec"/);
+  assert.match(rd.stdout, /重複/);
+  // 積分が非有限になる仕様（入力ゲインが巨大）
+  const inf = signedDoc((s) => { s.physics[0].input_gain = 1.7e308; s.physics[0].max_acceleration = 1e308; });
+  const ri = run([inf, '--steps', '3']);
+  assert.equal(ri.status, 1);
+  assert.match(ri.stdout, /"error":"NonFiniteState"/);
+  assert.ok(!ri.stdout.includes('"steps"'));
+});
+
+/** 仕様を書き換えて再署名し、正規 JSON で一時ファイルへ書く（参照実装・チェッカは正規 JSON を要求する）。 */
+function signedDoc(mutate) {
+  const doc = clone(SAMPLE);
+  mutate(doc.spec, doc);
+  doc.digest = specDigest(doc);
+  const path = join(tmpDir, `spec-${Math.random().toString(36).slice(2)}.json`);
+  writeFileSync(path, `{"digest":"${doc.digest}",${canonicalSpecJson(doc).slice(1)}`);
+  return path;
+}
+
+// 比較器の単体: 同じ記録は合格、許容誤差の境界、意図的破壊（超過・飽和順序の入れ替え・NaN）は不合格
+const traceOf = (doc, path, steps, seq) => ({ actual: backendPhysicsTrace(doc, steps, seq), reference: referencePhysicsTrace(reference, path, steps, seq) });
+
+test('物理の許容誤差: 変位・速度・加速度それぞれ、上限の半分のずれは合格、2 倍のずれは不合格（要素ごとの上限 abs + rel*|r|）', () => {
+  const { actual, reference: ref } = traceOf(SAMPLE, samplePath, 60, 'oscillate_full');
+  assert.equal(comparePhysics(SAMPLE, actual, ref).ok, true);
+  for (const [key, field] of [['pos', 'position'], ['vel', 'velocity'], ['acc', 'acceleration']]) {
+    for (const step of [0, 7, 59]) {
+      const r = ref.physics[0].steps[step][key];
+      const b = ptol.abs + ptol.rel * Math.abs(r);
+      const within = clone(actual);
+      within.physics[0].steps[step][key] = r + b * 0.5;
+      assert.equal(comparePhysics(SAMPLE, within, ref).ok, true, `${key}/${step} 範囲内`);
+      const beyond = clone(actual);
+      beyond.physics[0].steps[step][key] = r + b * 2;
+      const res = comparePhysics(SAMPLE, beyond, ref);
+      assert.equal(res.ok, false, `${key}/${step} 超過`);
+      assert.equal(res.failures.length, 1);
+      assert.equal(res.failures[0].field, field);
+      assert.equal(res.failures[0].part_id, 'phys_hair_sway');
+      assert.equal(res.failures[0].tolerance.abs, ptol.abs);
+      assert.match(formatFailure(res.failures[0]), new RegExp(`パーツ=phys_hair_sway 欄=${field}`));
+    }
+  }
+  // 許容誤差は仕様の physics_output だけから読まれる（変えると合否が変わる）
+  const off = clone(actual);
+  off.physics[0].steps[5].pos += 1e-3;
+  assert.equal(comparePhysics(SAMPLE, off, ref).ok, false);
+  const loose = clone(SAMPLE);
+  loose.spec.conformance.tolerances.physics_output = { abs: 1e-2, rel: 0 };
+  assert.equal(comparePhysics(loose, off, ref).ok, true);
+  const strict = clone(SAMPLE);
+  strict.spec.conformance.tolerances.physics_output = { abs: 0, rel: 0 };
+  const tiny = clone(actual);
+  tiny.physics[0].steps[5].pos += 1e-12;
+  assert.equal(comparePhysics(strict, tiny, ref).ok, false);
+  // frame 用の許容誤差（vertex_position）を広げても物理の合否は変わらない
+  const wideV = clone(SAMPLE);
+  wideV.spec.conformance.tolerances.vertex_position = { abs: 1e9, rel: 1e9 };
+  assert.equal(comparePhysics(wideV, off, ref).ok, false);
+});
+
+test('物理の意図的破壊: NaN・±Infinity・数値でない値は、許容誤差を極端に広げても不合格', () => {
+  const huge = clone(SAMPLE);
+  huge.spec.conformance.tolerances.physics_output = { abs: 1e300, rel: 1e300 };
+  const { actual, reference: ref } = traceOf(SAMPLE, samplePath, 30, 'step_max');
+  assert.equal(comparePhysics(huge, actual, ref).ok, true);
+  for (const bad of [NaN, Infinity, -Infinity, null, '1', undefined]) {
+    for (const key of ['pos', 'vel', 'acc']) {
+      const a = clone(actual);
+      a.physics[0].steps[10][key] = bad;
+      assert.equal(comparePhysics(huge, a, ref).ok, false, `${key}=${String(bad)}`);
+    }
+  }
+  const r = clone(ref);
+  r.physics[0].steps[3].pos = NaN;
+  assert.equal(comparePhysics(huge, actual, r).ok, false, '参照側が非有限でも不合格');
+});
+
+test('物理の意図的破壊: 飽和の順序を入れ替えた誤実装（x を先に飽和 → v）は、飽和する入力列で不合格になる', () => {
+  const dir = tmpDir;
+  const doc = satDoc;
+  const p = doc.spec.physics[0];
+  const range = doc.spec.parameters.find((q) => q.id === p.input_param_id);
+  const run = (swap, seq, steps) => {
+    const inputs = Array.from({ length: steps }, (_, n) => physicsSequenceInput(seq, n, range.min, range.max));
+    const out = [];
+    const sats = [];
+    let x = 0;
+    let v = 0;
+    inputs.forEach((u, n) => {
+      const clamp = (val, lim, limit) => { if (val > lim) { sats.push({ limit, physics_id: p.id, step: n }); return lim; } if (val < -lim) { sats.push({ limit, physics_id: p.id, step: n }); return -lim; } return val; };
+      const a = clamp(((0 - p.stiffness) * x - p.damping * v + p.input_gain * u) / p.mass, p.max_acceleration, 'max_acceleration');
+      let nv;
+      let nx;
+      if (!swap) {
+        nv = clamp(v + p.dt * a, p.max_velocity, 'max_velocity');
+        nx = clamp(x + p.dt * nv, p.max_displacement, 'max_displacement');
+      } else {
+        const vr = v + p.dt * a;
+        nx = clamp(x + p.dt * vr, p.max_displacement, 'max_displacement');
+        nv = clamp(vr, p.max_velocity, 'max_velocity');
+      }
+      x = nx;
+      v = nv;
+      out.push({ acc: a, input: u, pos: x, step: n, vel: v });
+    });
+    return { format: 'karakuri-physics-trace', physics: [{ id: p.id, steps: out }], saturations: sats, sequence: seq, spec_digest: doc.digest, step_count: steps, version: 1 };
+  };
+  let anyFailed = false;
+  for (const seq of PHYSICS_SEQUENCES) {
+    const ref = referencePhysicsTrace(reference, saturatingPath, 60, seq);
+    assert.equal(comparePhysics(doc, run(false, seq, 60), ref).ok, true, `${seq}: 正しい順序の独立計算は参照実装と一致する`);
+    assert.equal(comparePhysics(doc, backendPhysicsTrace(doc, 60, seq), ref).ok, true, `${seq}: バックエンドは飽和も含めて参照実装と一致する`);
+    if (!comparePhysics(doc, run(true, seq, 60), ref).ok) anyFailed = true;
+  }
+  assert.ok(anyFailed, '飽和順序の入れ替えが、少なくとも 1 つの入力列で不合格になる');
+  assert.equal(comparePhysics(doc, run(true, 'step_max', 60), referencePhysicsTrace(reference, saturatingPath, 60, 'step_max')).ok, false);
+  assert.ok(dir.length > 0);
+});
+
+test('物理の適合: 飽和記録（ステップ番号・physics_id・どの上限か）も参照実装と完全一致を求める', () => {
+  const ref = referencePhysicsTrace(reference, saturatingPath, 60, 'step_max');
+  assert.ok(ref.saturations.length >= 3);
+  assert.deepEqual(new Set(ref.saturations.map((s) => s.limit)), new Set(['max_acceleration', 'max_velocity', 'max_displacement']));
+  const actual = backendPhysicsTrace(satDoc, 60, 'step_max');
+  assert.deepEqual(actual.saturations, ref.saturations);
+  assert.equal(comparePhysics(satDoc, actual, ref).ok, true);
+  const wide = clone(satDoc);
+  wide.spec.conformance.tolerances.physics_output = { abs: 1e9, rel: 1e9 };
+  const mutations = {
+    drop: (a) => { a.saturations.pop(); },
+    extra: (a) => { a.saturations.push({ limit: 'max_velocity', physics_id: a.physics[0].id, step: 59 }); },
+    step: (a) => { a.saturations[0].step += 1; },
+    limit: (a) => { a.saturations[0].limit = 'max_velocity'; },
+    id: (a) => { a.saturations[0].physics_id = 'other'; },
+  };
+  for (const [name, mutate] of Object.entries(mutations)) {
+    const a = clone(actual);
+    mutate(a);
+    assert.equal(comparePhysics(wide, a, ref).ok, false, `${name}（許容誤差を広げても完全一致）`);
+  }
+});
+
+test('物理の適合: 入力値・ステップ番号・件数・物理 ID・step_count・sequence・digest・欄の集合は完全一致（広い許容誤差でも緩まない）', () => {
+  const wide = clone(SAMPLE);
+  wide.spec.conformance.tolerances.physics_output = { abs: 1e9, rel: 1e9 };
+  const { actual, reference: ref } = traceOf(SAMPLE, samplePath, 30, 'ramp');
+  const mutations = {
+    input: (a) => { a.physics[0].steps[4].input += 1e-12; },
+    step: (a) => { a.physics[0].steps[4].step = 5; },
+    length: (a) => { a.physics[0].steps.pop(); },
+    id: (a) => { a.physics[0].id = 'other'; },
+    count: (a) => { a.physics.push(clone(a.physics[0])); },
+    step_count: (a) => { a.step_count += 1; },
+    sequence: (a) => { a.sequence = 'step_max'; },
+    digest: (a) => { a.spec_digest = '0'.repeat(64); },
+    extra_key: (a) => { a.extra = 1; },
+    extra_step_key: (a) => { a.physics[0].steps[0].jerk = 0; },
+    missing_step_key: (a) => { delete a.physics[0].steps[0].acc; },
+  };
+  for (const [name, mutate] of Object.entries(mutations)) {
+    const a = clone(actual);
+    mutate(a);
+    assert.equal(comparePhysics(wide, a, ref).ok, false, name);
+  }
+  // 参照側だけに欄が追加・欠落した場合も不合格
+  const r = clone(ref);
+  r.extra = 1;
+  assert.equal(comparePhysics(wide, clone(actual), r).ok, false);
+});
+
+test('物理の適合: 統合の破壊（バックエンドの記録の超過・NaN・入れ替え）は、全入力列・両方の長さで拾われ、範囲内のずれは合格する', () => {
+  const within = runPhysicsConformance(samplePath, { ...OPTS, tamper: (a) => { a.physics[0].steps[3].pos += ptol.abs * 0.5; return a; } });
+  assert.equal(within.ok, true);
+  const tampers = {
+    超過: (a) => { a.physics[0].steps[3].vel += 1; return a; },
+    NaN: (a) => { a.physics[0].steps[3].acc = NaN; return a; },
+    Infinity: (a) => { a.physics[0].steps[3].pos = Infinity; return a; },
+    入替: (a) => { [a.physics[0].steps[2], a.physics[0].steps[3]] = [a.physics[0].steps[3], a.physics[0].steps[2]]; return a; },
+  };
+  for (const [name, tamper] of Object.entries(tampers)) {
+    const res = runPhysicsConformance(samplePath, { ...OPTS, tamper });
+    assert.equal(res.ok, false, name);
+    const traceCases = res.cases.filter((c) => !c.label.startsWith('frame:'));
+    assert.equal(traceCases.length, PHYSICS_SEQUENCES.length * 2);
+    assert.ok(traceCases.every((c) => !c.ok), `${name}: 全入力列・両方の長さで不合格`);
+  }
+});
+
+test('物理の適合: 前段ゲート（verified の仕様だけ）。飽和する仕様（チェッカが反例）は比較へ進まない', () => {
+  const res = runPhysicsConformance(saturatingPath, OPTS);
+  assert.equal(res.stage, 'gate');
+  assert.equal(res.ok, false);
+  assert.equal(res.cases.length, 0);
+  assert.equal(gate(saturatingPath, checker).verdict, 'counterexample');
+});
+
+test('物理の適合: step の結果が frame に現れる（参照実装に積分記録から作った駆動先の値を渡した frame と完全に近い一致）', () => {
+  const r = referencePhysicsTrace(reference, samplePath, 60, 'oscillate_full');
+  const params = paramsAfterPhysics(SAMPLE, r, 'oscillate_full');
+  assert.deepEqual(Object.keys(params).sort(), ['hair_sway', 'head_yaw']);
+  assert.equal(params.hair_sway, r.physics[0].steps[59].pos);
+  const run = backendPhysicsRun(SAMPLE, 60, 'oscillate_full');
+  assert.equal(run.frame.step_count, 60);
+  // 駆動先が実際に動いている（default のままの frame とは違う）
+  const idle = createBackend();
+  const h = idle.load(SAMPLE, sampleAssets(SAMPLE)).value;
+  assert.notDeepEqual(run.frame.commands, idle.frame(h).value.commands);
+});
+
+// ---- チェッカの上限検査と実行部の飽和は、同じ式・同じ順序（ADR 0003 決定 1。飽和前の値が上限を超えたら反例） ----
+
+const KIND_TO_LIMIT = { physics_acceleration_limit: 'max_acceleration', physics_velocity_limit: 'max_velocity', physics_displacement_limit: 'max_displacement' };
+
+test('チェッカと実行部: チェッカの反例（規定の入力列・ステップ番号・上限の種別）の最初のステップで、実行部が同じ上限を飽和させる', () => {
+  const cases = {
+    加速度: { max_acceleration: 5, max_velocity: 100, max_displacement: 1 },
+    速度: { max_acceleration: 1000, max_velocity: 0.1, max_displacement: 1 },
+    変位: { max_acceleration: 1000, max_velocity: 100, max_displacement: 0.002 },
+  };
+  const seen = new Set();
+  for (const [name, limits] of Object.entries(cases)) {
+    const path = signedDoc((s) => { Object.assign(s.physics[0], limits); });
+    const doc = JSON.parse(readFileSync(path, 'utf8'));
+    const r = spawnSync(checker, [path], { encoding: 'utf8' });
+    assert.equal(r.status, 1, `${name}: ${r.stdout.slice(0, 200)}`);
+    const out = JSON.parse(r.stdout);
+    const ces = out.counterexamples.filter((c) => KIND_TO_LIMIT[c.kind]);
+    assert.ok(ces.length > 0, name);
+    for (const ce of ces) {
+      const limit = KIND_TO_LIMIT[ce.kind];
+      seen.add(limit);
+      const run = backendPhysicsRun(doc, ce.step + 1, ce.input_sequence_id);
+      const first = run.trace.saturations[0];
+      assert.ok(first, `${name}/${ce.input_sequence_id}: 実行部も飽和する`);
+      assert.deepEqual({ ...first }, { limit, physics_id: ce.target_id, step: ce.step }, `${name}/${ce.input_sequence_id}: 最初の飽和はチェッカの反例のステップ・種別と一致する`);
+      assert.equal(run.trace.saturations.filter((s) => s.step < ce.step).length, 0, '反例より前のステップでは飽和しない');
+      // チェッカが記録した飽和前の値は、実行部の物理記録の raw と同じ（同じ式・同じ演算順）
+      const logRun = (() => {
+        const be = createBackend();
+        const h = be.load(doc, sampleAssets(doc)).value;
+        const range = doc.spec.parameters.find((q) => q.id === doc.spec.physics[0].input_param_id);
+        for (let n = 0; n <= ce.step; n++) {
+          be.set_params(h, { [range.id]: physicsSequenceInput(ce.input_sequence_id, n, range.min, range.max) });
+          be.step(h, doc.spec.step_dt);
+        }
+        return h.physics_log;
+      })();
+      const entry = logRun.find((e) => e.step === ce.step && e.limit === limit);
+      assert.ok(entry, '物理記録に反例と同じステップ・上限がある');
+      assert.equal(entry.raw, ce.observed * (limit === 'max_displacement' && ce.state.position < 0 ? -1 : 1) * (ce.kind === 'physics_acceleration_limit' ? Math.sign(ce.state.acceleration) : ce.kind === 'physics_velocity_limit' ? Math.sign(ce.state.velocity) : 1), '飽和前の値（符号つき）が一致する');
+      assert.equal(entry.bound, ce.limit);
+    }
+  }
+  assert.deepEqual([...seen].sort(), ['max_acceleration', 'max_displacement', 'max_velocity'], '3 種の上限すべてを確かめた');
+});
+
+test('チェッカと実行部: verified の仕様は、規定の入力列 4 種（validation.physics_steps）で実行部が飽和しない', () => {
+  assert.equal(gate(samplePath, checker).verdict, 'verified');
+  for (const seq of ['step_max', 'step_min', 'impulse_max', 'oscillate_full']) {
+    assert.deepEqual(backendPhysicsTrace(SAMPLE, SAMPLE.spec.validation.physics_steps, seq).saturations, [], seq);
   }
 });
 

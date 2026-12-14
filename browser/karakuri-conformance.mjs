@@ -5,10 +5,38 @@
 // 比べるもの:
 //   許容誤差つき : commands[i].vertices の各座標（tolerances.vertex_position）、commands[i].draw_order（tolerances.draw_order）
 //   完全一致     : spec_digest、step_count、commands の件数と順序、part_id、asset_id、asset_sha256、opacity、uvs、triangles、欄の集合
-// tolerances.parameter_value と tolerances.physics_output は使わない。FrameDrawList にパラメータ値・物理出力が現れない
-// 段 2 では比べる対象が無い（段 3 の物理適合が同じ形式で使う）。比較対象をここで発明しない。
+// tolerances.parameter_value は使わない（FrameDrawList にパラメータ値が現れない段では比べる対象が無い。比較対象をここで発明しない）。
+//
+// 段 3-1（ADR 0003 決定 1）: 物理の適合 comparePhysics を足す。参照実装の積分記録（--steps）とバックエンドの物理の状態を、
+// ステップごとに tolerances.physics_output（変位 pos・速度 vel・加速度 acc）だけで比べる。判定規則は同じ（|a - r| <= abs + rel * |r|、非有限は無条件で不合格）。
+// 入力値 input・物理 ID の並び・飽和記録（ステップ番号・physics_id・どの上限か）は完全一致を求める。
 
 const TOLERANCE_NAMES = ['vertex_position', 'draw_order'];
+const PHYSICS_TRACE_KEYS = ['format', 'physics', 'saturations', 'sequence', 'spec_digest', 'step_count', 'version'];
+const PHYSICS_STEP_KEYS = ['acc', 'input', 'pos', 'step', 'vel'];
+const SATURATION_KEYS = ['limit', 'physics_id', 'step'];
+
+/** 物理の適合で使う固定入力列（規定の 4 種に固定のランプ ramp を足す。reference.sigil の physics_seq_input と同じ式）。 */
+export const PHYSICS_SEQUENCES = ['step_max', 'step_min', 'impulse_max', 'oscillate_full', 'ramp'];
+
+/** 入力列の識別子・積分ステップ番号（0 始まり）・入力パラメータの宣言範囲から、決定的な入力値を返す。 */
+export function physicsSequenceInput(seqId, step, uMin, uMax) {
+  if (seqId === 'step_max') return uMax;
+  if (seqId === 'step_min') return uMin;
+  if (seqId === 'impulse_max') return step === 0 ? uMax : 0;
+  if (seqId === 'ramp') return uMin + (uMax - uMin) * ((step % 100) / 99); // 周期 100 のこぎり波。長さに依らず同じ値列
+  if (seqId === 'oscillate_full') return step % 2 === 0 ? uMax : uMin;
+  throw new Error(`未知の入力列: ${seqId}`);
+}
+
+/** 仕様の `spec.conformance.tolerances.physics_output` を読む。無い・不正なら例外。 */
+export function readPhysicsTolerance(specDoc) {
+  const p = specDoc?.spec?.conformance?.tolerances?.physics_output;
+  if (p === null || typeof p !== 'object' || !Number.isFinite(p.abs) || !Number.isFinite(p.rel) || p.abs < 0 || p.rel < 0) {
+    throw new Error('spec.conformance.tolerances.physics_output が不正（abs・rel は有限かつ 0 以上）');
+  }
+  return { abs: p.abs, rel: p.rel };
+}
 const COMMAND_KEYS = ['asset_id', 'asset_sha256', 'draw_order', 'opacity', 'part_id', 'triangles', 'uvs', 'vertices'];
 const FRAME_KEYS = ['commands', 'spec_digest', 'step_count'];
 
@@ -106,6 +134,64 @@ export function compareFrames(specDoc, actual, reference) {
         }
       }
     }
+  }
+  return { ok: failures.length === 0, failures };
+}
+
+/**
+ * 物理の積分記録を比べる（参照実装 --steps の出力 `reference` と、バックエンドから作った同じ形の記録 `actual`）。戻り値 `{ ok, failures }`。
+ * failure: `{ path, part_id, field, actual, reference, tolerance? }`（`part_id` には physics_id を入れる）。全件集める。
+ */
+export function comparePhysics(specDoc, actual, reference) {
+  const tol = readPhysicsTolerance(specDoc);
+  const failures = [];
+  const fail = (path, id, field, a, r, tolerance) => failures.push({ path, part_id: id, field, actual: a, reference: r, ...(tolerance ? { tolerance } : {}) });
+  if (!isObj(actual) || !isObj(reference)) {
+    fail('physics_trace', null, 'type', actual, reference);
+    return { ok: false, failures };
+  }
+  if (keysDiffer(actual, PHYSICS_TRACE_KEYS) || keysDiffer(reference, PHYSICS_TRACE_KEYS)) fail('physics_trace', null, 'keys', Object.keys(actual).sort(), Object.keys(reference).sort());
+  for (const k of ['format', 'sequence', 'spec_digest', 'step_count', 'version']) {
+    if (!Object.is(actual[k], reference[k])) fail(`physics_trace.${k}`, null, k, actual[k], reference[k]);
+  }
+  if (!Array.isArray(actual.physics) || !Array.isArray(reference.physics) || actual.physics.length !== reference.physics.length) {
+    fail('physics_trace.physics', null, 'length', Array.isArray(actual.physics) ? actual.physics.length : actual.physics, Array.isArray(reference.physics) ? reference.physics.length : reference.physics);
+    return { ok: false, failures };
+  }
+  for (let i = 0; i < reference.physics.length; i++) {
+    const a = actual.physics[i];
+    const r = reference.physics[i];
+    const at = `physics[${i}]`;
+    const pid = isObj(r) ? r.id ?? null : null;
+    if (!isObj(a) || !isObj(r)) {
+      fail(at, pid, 'type', a, r);
+      continue;
+    }
+    if (!Object.is(a.id, r.id)) fail(`${at}.id`, pid, 'id', a.id, r.id);
+    if (!Array.isArray(a.steps) || !Array.isArray(r.steps) || a.steps.length !== r.steps.length) {
+      fail(`${at}.steps`, pid, 'length', Array.isArray(a.steps) ? a.steps.length : a.steps, Array.isArray(r.steps) ? r.steps.length : r.steps);
+      continue;
+    }
+    for (let s = 0; s < r.steps.length; s++) {
+      const as = a.steps[s];
+      const rs = r.steps[s];
+      const sat = `${at}.steps[${s}]`;
+      if (!isObj(as) || !isObj(rs)) {
+        fail(sat, pid, 'type', as, rs);
+        continue;
+      }
+      if (keysDiffer(as, PHYSICS_STEP_KEYS) || keysDiffer(rs, PHYSICS_STEP_KEYS)) fail(sat, pid, 'keys', Object.keys(as).sort(), Object.keys(rs).sort());
+      for (const k of ['step', 'input']) if (!Object.is(as[k], rs[k])) fail(`${sat}.${k}`, pid, k, as[k], rs[k]);
+      for (const [k, field] of [['pos', 'position'], ['vel', 'velocity'], ['acc', 'acceleration']]) {
+        if (!withinTolerance(as[k], rs[k], tol)) fail(`${sat}.${k}`, pid, field, as[k], rs[k], { ...tol, bound: tol.abs + tol.rel * Math.abs(rs[k]) });
+      }
+    }
+  }
+  if (!Array.isArray(actual.saturations) || !Array.isArray(reference.saturations)) {
+    fail('physics_trace.saturations', null, 'type', actual.saturations, reference.saturations);
+  } else {
+    const norm = (list) => list.map((e) => (isObj(e) && !keysDiffer(e, SATURATION_KEYS) ? `${e.step}|${e.physics_id}|${e.limit}` : JSON.stringify(e)));
+    if (!same(norm(actual.saturations), norm(reference.saturations))) fail('physics_trace.saturations', null, 'saturations', actual.saturations, reference.saturations);
   }
   return { ok: failures.length === 0, failures };
 }

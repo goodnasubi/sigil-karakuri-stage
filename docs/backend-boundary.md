@@ -100,7 +100,7 @@ import { load, set_params, step, frame } from './karakuri-backend.mjs';
 |---|---|
 | `InvalidHandle` | 無効なハンドル |
 | `InvalidDeltaTime` | `dt` が有限かつ `spec.step_dt` と厳密一致（`===`）でない。`expected`: `spec.step_dt`、`actual`: 渡された `dt`（そのままの値） |
-| `NonFiniteState` | `step_count` が安全な整数の上限に達した（実際には到達しない契約上の保護） |
+| `NonFiniteState` | `step_count` が安全な整数の上限に達した（実際には到達しない契約上の保護）。段 3-1: 物理の積分値が非有限になったときも（`physics_id` を持つ。状態は進まない） |
 
 ### `FrameError`
 
@@ -121,7 +121,7 @@ import { load, set_params, step, frame } from './karakuri-backend.mjs';
 ### `step`
 
 `dt` が有限かつ `spec.step_dt` と**厳密一致**する場合だけ `step_count` を 1 増やす。可変刻み・`dt <= 0`・非有限・型違いは状態を進めずに `InvalidDeltaTime` で拒否する。
-**物理の揺れ本体は段 3 の範囲**であり、本段の `step` は固定刻み検査とステップ進行の契約だけを固定する（`step` は有効パラメータを変えない。`--step-count` が物理を進めない参照実装と同じ）。
+**段 3-1**: 仕様に `physics[]` があれば、`step` は [spec-format.md §3.7](spec-format.md) の式・順序で各物理を積分し（入力はステップ開始時点の値の写し）、駆動先パラメータの値を変位 `x` に更新する。非有限になったら状態を進めず `NonFiniteState` で失敗する（原子的）。飽和は読み取り専用プロパティ `handle.physics_log`（`{seq, step, physics_id, limit, raw, bound}`、最大 1024 件で古い順に落とす）に記録し、`handle.physics_state`（`{physics_id, input, position, velocity, acceleration}` の凍結配列）で現在の状態を読める（呼び出し 4 つの名前・型は変えない）。
 
 ### `frame` と `FrameDrawList`
 
@@ -155,7 +155,7 @@ LogEntry = {
 }
 Violation = {
   param_id: String,
-  kind: "unknown" | "non_finite" | "out_of_range" | "invalid_type",
+  kind: "unknown" | "non_finite" | "out_of_range" | "invalid_type" | "physics_driven",
   value: Float | null,      // 渡された number。number でないときは null
   value_text: String,       // 値の文字列表記（"NaN"・"Infinity"・"-Infinity"・数値、number 以外は型名）
   min: Float | null,        // 仕様宣言の下限。未知の ParamId は null
@@ -164,6 +164,8 @@ Violation = {
 ```
 
 - `kind` は ADR 0002 の `unknown` / `non_finite` / `out_of_range` に、JavaScript 固有の `invalid_type`（number でない値）を足したもの。未知の ID は値に関わらず `unknown`。
+- `physics_driven`（段 3-1）: 物理の駆動先のパラメータは `set_params` で設定できない。他の違反と同じ呼び出しなら、そのキーについてはこの種別が優先し、原子的に全体を拒否する。
+- `load` は、駆動先の重複・入力 == 駆動先・変位の範囲が駆動先の `[min, max]` に収まらない仕様を `InvalidSpec` で拒否する（チェッカと同じ規則）。
 - `value` は JSON にすると `NaN` が失われるため、`value_text` を併記する。
 - ログは最大 1024 件で、超えたら古い順に落とす（`seq` で欠落を検知できる）。拒否ログは凍結配列で、利用者が書き換えられない。
 - 拒否ログに記録するのはパラメータ ID と値だけで、素材のバイト列やダイジェストは含まない。
@@ -183,6 +185,6 @@ Violation = {
 
 ## 6. 範囲外（本段で扱わない）
 
-物理の揺れ本体（段 3）、表情・モーション・口パク・顔追従入力、moc3 等の取り込み・書き出し。
+表情・モーション・口パク・顔追従入力（3-2 以降）、プレビューへの物理の統合（3-4）、moc3 等の取り込み・書き出し。
 
 （段 2-4 の適合試験は [conformance.md](conformance.md)、段 2-5 の WebGL2 レンダラとプレビューは [preview.md](preview.md)。`canonicalSpecJson` は素材ハッシュを差し替えた仕様の再署名用の補助で、境界の呼び出しではない。）

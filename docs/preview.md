@@ -60,7 +60,7 @@ node browser/preview/capture.mjs "$tmp/preview-data" docs/preview --no-webgl
 | 画像 | 内容 |
 |---|---|
 | [preview-default.png](preview/preview-default.png) | 既定パラメータ。チェッカ判定 `verified`、未検証の範囲の表示、合成素材の表示 |
-| [preview-pose.png](preview/preview-pose.png) | `head_yaw = 20`・`hair_sway = 0.8`（`set_params` → `frame` → 描画）。顔・前髪・リボンが変形して動く |
+| [preview-pose.png](preview/preview-pose.png) | `head_yaw = 20`・`hair_sway = 0.8`（`set_params` → `frame` → 描画）。顔・前髪・リボンが変形して動く。**この画像は段 2-5 時点のもの**で、段 3-1 から `hair_sway` は物理の駆動先となり `set_params` では設定できない（`physics_driven` で拒否。プレビューへの物理の統合は段 3-4）。`capture.mjs` は `head_yaw` だけで撮り直す |
 | [preview-nan-rejected.png](preview/preview-nan-rejected.png) | `head_yaw` に NaN を送ると拒否され、絵と直前の状態が変わらず、拒否の記録が出る |
 | [preview-no-webgl2.png](preview/preview-no-webgl2.png) | WebGL2 を無効にした環境: 「描画できません: WebGL2未対応（描画不可）」と明示。絵は描かない |
 

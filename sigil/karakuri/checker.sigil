@@ -1828,6 +1828,57 @@ fn run_static_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List<Cou
     checks.push(CheckItem { id: "physics_stability", verdict: "counterexample", reason: "物理係数が宣言した刻みdtで不安定" });
   }
 
+  // 6b. 物理の駆動先の規則（ADR 0003 決定 1）: 駆動先の重複・入力と駆動先の同一・max_displacement と target 宣言範囲の矛盾
+  let mut tgt_ok = true;
+  i = 0;
+  while i < s.physics.len() {
+    match s.physics.get(i) {
+      Some(ph) => {
+        // (a) 同じ target_param_id を持つ物理が複数ある（自分より前の定義との重複として検出する）
+        let mut j = 0;
+        while j < i {
+          match s.physics.get(j) {
+            Some(pj) => {
+              if pj.target_param_id == ph.target_param_id {
+                tgt_ok = false;
+                push_static_ce(&mut ces, "physics_target_duplicate", ph.id.clone(), cat3("駆動先パラメータが複数の物理で重複している: ", ph.target_param_id.clone(), cat(" （先の定義: ", cat(pj.id.clone(), "）"))));
+              }
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        // (b) 入力と駆動先が同じパラメータ
+        if ph.input_param_id == ph.target_param_id {
+          tgt_ok = false;
+          push_static_ce(&mut ces, "physics_target_is_input", ph.id.clone(), cat("input_param_id と target_param_id が同じパラメータ: ", ph.target_param_id.clone()));
+        }
+        // (c) 区間 [-max_displacement, max_displacement] が駆動先の宣言範囲 [min, max] の部分集合でない
+        //     （幅の比較では足りない。非対称な宣言範囲では、片側だけはみ出す）
+        let ti = find_param(&s, ph.target_param_id.clone());
+        if ti >= 0 {
+          match s.parameters.get(ti) {
+            Some(tp) => {
+              if (0.0 - ph.max_displacement) < tp.min || ph.max_displacement > tp.max {
+                tgt_ok = false;
+                push_static_ce(&mut ces, "physics_displacement_range", ph.id.clone(), cat("区間 [-max_displacement, max_displacement] が駆動先の宣言範囲 [min, max] の部分集合でない: ", tp.id.clone()));
+              }
+            }
+            None => {}
+          }
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  if tgt_ok {
+    checks.push(CheckItem { id: "physics_targets", verdict: "verified", reason: "駆動先の重複・入力と駆動先の同一・max_displacement と駆動先の宣言範囲の矛盾が無い" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "physics_targets", verdict: "counterexample", reason: "物理の駆動先の規則に違反がある" });
+  }
+
   // 7. 適合宣言（conformance: 参照実装識別子・許容誤差）
   let mut conf_ok = true;
   if s.conformance.ref_name == "" {

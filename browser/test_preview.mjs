@@ -88,7 +88,7 @@ await test('end-to-end: load → set_params → step → frame → draw（偽 GL
   const made = await createPreviewModel({ specDoc, assets: loadAssets(), canvas: f.canvas, decode });
   eq(made.ok, true);
   const model = made.value;
-  eq(model.setParams({ head_yaw: 15, hair_sway: 0.5 }).ok, true);
+  eq(model.setParams({ head_yaw: 15 }).ok, true); // hair_sway は物理の駆動先（段 3-1）なので set_params では設定しない
   eq(model.step(3).ok, true);
   const r = model.render();
   eq(r.ok, true);
@@ -112,6 +112,7 @@ await test('プレビュー経路でパラメータの NaN・範囲外・未知 
     未知: { head_xx: 1 },
     文字列: { head_yaw: '5' },
     部分適用なし: { hair_sway: 0.2, head_yaw: 99 },
+    物理の駆動先: { hair_sway: 0.2 },
   };
   let i = 0;
   for (const [label, p] of Object.entries(cases)) {
@@ -125,7 +126,7 @@ await test('プレビュー経路でパラメータの NaN・範囲外・未知 
   eq(model.params.head_yaw, 10);
   eq(model.params.hair_sway, 0, '部分適用されていない');
   const kinds = model.rejections.flatMap((r) => r.error.violations.map((v) => v.kind));
-  for (const k of ['non_finite', 'out_of_range', 'unknown', 'invalid_type']) truthy(kinds.includes(k), `違反の種別 ${k}`);
+  for (const k of ['non_finite', 'out_of_range', 'unknown', 'invalid_type', 'physics_driven']) truthy(kinds.includes(k), `違反の種別 ${k}`);
 });
 
 await test('WebGL2 未対応・コンテキスト喪失は描画せずに型付きエラーで失敗し、画面に理由を出せる', async () => {
