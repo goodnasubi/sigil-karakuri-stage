@@ -119,6 +119,27 @@ test('書き出し: 別仕様の検査結果・source の片方だけ・形式�
   assert.equal(existsSync(o2), false);
 });
 
+test('書き出し: 空でない既存の出力ディレクトリへは何も書かず終了コード 2 で拒否し、既存ファイルも変えない。空の既存ディレクトリへは書ける', () => {
+  const dir = fresh();
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'notes.txt'), '前回の残り');
+  const r = write(okSpec, OK_RES.path, dir);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /空でない/);
+  assert.deepEqual(readdirSync(dir), ['notes.txt']);
+  assert.equal(readFileSync(join(dir, 'notes.txt'), 'utf8'), '前回の残り');
+  // 既存の束への再書き出しも拒否する（上書きしない）
+  const bundle = makeBundle();
+  const before = readFileSync(join(bundle, 'bundle.json'));
+  assert.equal(write(okSpec, OK_RES.path, bundle).status, 2);
+  assert.ok(readFileSync(join(bundle, 'bundle.json')).equals(before));
+  // 空の既存ディレクトリには書ける
+  const empty = fresh();
+  mkdirSync(empty);
+  assert.equal(write(okSpec, OK_RES.path, empty).status, 0);
+  assert.equal(reasonOf(empty), 'OK');
+});
+
 test('検証: 受理（証明ファイル bundle.json.attest.json があっても中身を見ず受理する）', () => {
   const dir = makeBundle();
   assert.equal(reasonOf(dir), 'OK');
@@ -151,6 +172,31 @@ test('拒否 SpecDigestMismatch: 別仕様の検査結果への入れ替え、�
   dir = makeBundle();
   editManifest(dir, (m) => { m.spec_digest = 'f'.repeat(64); });
   assert.equal(reasonOf(dir), 'SpecDigestMismatch');
+});
+
+test('拒否（結び付け 1 を通したうえで各欄だけを破る）: 仕様名の不一致・spec_version・unverified の検査結果', () => {
+  // マニフェストの spec_name だけを書き換える（実測の SHA-256 はマニフェスト自体を対象にしない）
+  let dir = makeBundle();
+  editManifest(dir, (m) => { m.spec_name = 'forged_name'; });
+  assert.equal(reasonOf(dir), 'SpecDigestMismatch');
+  // 検査結果の spec_name だけを書き換え、マニフェストの sha256・bytes を合わせる
+  dir = makeBundle();
+  const res0 = JSON.parse(readFileSync(join(dir, 'check-result.json'), 'utf8'));
+  res0.spec_name = 'forged_name';
+  replaceFile(dir, 'check-result.json', Buffer.from(JSON.stringify(res0)));
+  assert.equal(reasonOf(dir), 'SpecDigestMismatch');
+  // generator.spec_version の改ざん
+  dir = makeBundle();
+  editManifest(dir, (m) => { m.generator.spec_version = 2; });
+  assert.equal(reasonOf(dir), 'UnknownFormat');
+  // 検査結果の verdict を unverified に差し替える（spec_digest は一致のまま）。手作りの束でも読み手が拒否する
+  for (const verdict of ['unverified', 'bogus']) {
+    dir = makeBundle();
+    const res = JSON.parse(readFileSync(join(dir, 'check-result.json'), 'utf8'));
+    res.verdict = verdict;
+    replaceFile(dir, 'check-result.json', Buffer.from(JSON.stringify(res)));
+    assert.equal(reasonOf(dir), 'UnknownFormat', verdict);
+  }
 });
 
 test('拒否 UnknownFormat: 未知のマニフェスト版・形式名、検査結果・仕様の未知の版', () => {

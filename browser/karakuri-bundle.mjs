@@ -96,6 +96,7 @@ function check(dir) {
     }
   }
   if (typeof g.reference_impl !== 'string' || g.reference_impl === '' || !Number.isInteger(g.spec_version)) reject('MissingField', 'generator.reference_impl・spec_version の型が不正');
+  if (g.spec_version !== 3) reject('UnknownFormat', `generator.spec_version が現行の仕様の版 3 でない: ${g.spec_version}`);
   const src = manifest.source;
   if (!isObj(src) || !sameKeys(src, ['commit', 'repo']) || typeof src.commit !== 'string' || typeof src.repo !== 'string') reject('MissingField', 'source は repo・commit の 2 欄だけ');
   const srcEmpty = src.repo === '' && src.commit === '';
@@ -125,6 +126,10 @@ function check(dir) {
   // 検査結果の形式・版（結び付け 4）
   const res = parseJson(bytesOf['check-result.json'], 'check-result.json');
   if (!isObj(res) || res.format !== 'karakuri-check-result' || res.version !== 1) reject('UnknownFormat', 'check-result.json が karakuri-check-result v1 でない');
+  // §6.4 末尾: unverified（仕様との結び付けが取れない結果）は束にできない。読み手でも閉じる
+  if (res.verdict !== 'verified' && res.verdict !== 'counterexample') {
+    reject('UnknownFormat', `検査結果の verdict が束にできる値（verified・counterexample）でない: ${JSON.stringify(res.verdict)}`);
+  }
   // 仕様の形式・版、結び付け 2: digest の再計算
   const spec = parseJson(bytesOf['spec.json'], 'spec.json');
   if (!isObj(spec) || spec.format !== 'karakuri-spec' || spec.version !== 3) reject('UnknownFormat', 'spec.json が karakuri-spec v3 でない');
@@ -137,4 +142,9 @@ function check(dir) {
   if (spec.digest !== recomputed) reject('SpecDigestMismatch', 'spec.json の digest が再計算値と一致しない');
   // 結び付け 3: 検査結果・仕様・マニフェストの spec_digest
   if (res.spec_digest !== spec.digest || manifest.spec_digest !== spec.digest) reject('SpecDigestMismatch', 'check-result.json・spec.json・bundle.json の spec_digest が一致しない');
+  // 仕様名も三者一致（マニフェストの表示名だけを差し替えた束を通さない）
+  const specName = isObj(spec.spec) ? spec.spec.name : undefined;
+  if (typeof specName !== 'string' || manifest.spec_name !== specName || res.spec_name !== specName) {
+    reject('SpecDigestMismatch', 'bundle.json・spec.json・check-result.json の仕様名（spec_name）が一致しない');
+  }
 }

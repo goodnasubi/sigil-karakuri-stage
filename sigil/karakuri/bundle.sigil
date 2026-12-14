@@ -322,6 +322,22 @@ pub fn main() -> Int
     }
   }
 
+  // 出力ディレクトリが既に存在して空でないときは、何も書かずに拒否する（余剰ファイルの残る束を成功として申告しない）
+  match fs.open_dir(&Path.new(&out_dir)) {
+    Ok(d) => {
+      match d.read_entries(1) {
+        Ok(entries) => {
+          if entries.len() > 0 {
+            return fail(cat("出力ディレクトリが空でない（何も書かない）: ", out_dir));
+          }
+        }
+        Err(_) => {
+          return fail(cat("出力ディレクトリを列挙できない（何も書かない）: ", out_dir));
+        }
+      }
+    }
+    Err(_) => {}
+  }
   match fs.create_dir_all(&Path.new(&out_dir)) {
     Ok(_) => {}
     Err(_) => {
