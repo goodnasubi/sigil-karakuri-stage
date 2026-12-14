@@ -66,12 +66,12 @@ import { load, set_params, step, frame } from './karakuri-backend.mjs';
 | 順 | `kind` | 条件 |
 |---|---|---|
 | 1 | `UnsupportedFormat` | `format != "karakuri-spec"` |
-| 2 | `UnsupportedVersion` | `version != 2`（v1 を含め黙って変換しない） |
+| 2 | `UnsupportedVersion` | `version != 3`（v1・v2 を含め黙って変換しない。段 3-2 で一度だけ v3 に上げた） |
 | 3 | `DigestMismatch` | `digest` が欠落・64 文字小文字 16 進でない（`target: "digest"`） |
 | 4 | `InvalidConformance` / `InvalidSpec` | スキーマ検査: 未知の欄・必須欄の欠落・型違い・非有限数・安全でない整数・UTF-8 で表せない文字列。`spec.conformance` 配下と `spec.step_dt` の違反は `InvalidConformance`、それ以外は `InvalidSpec` |
 | 5 | `DigestMismatch` | 正規 JSON の SHA-256 が `digest` と不一致（`expected`: 宣言値、`actual`: 再計算値） |
 | 6 | `InvalidConformance` | `spec.step_dt` が有限かつ `> 0` でない、`physics[].dt != spec.step_dt`、`conformance.reference_impl`（`name`・`version` が空、`digest` が不正）、`tolerances`（`abs`・`rel` が `>= 0` でない） |
-| 7 | `InvalidSpec` | 内部参照・値域の不整合（下記） |
+| 7 | `InvalidSpec` | 内部参照・値域の不整合（下記。段 3-2 で表情・モーションの規則を加えた: ID の空・重複、未知の `param_id`、値の範囲外、`param_id` 昇順・重複、トラックの重複、キーの個数・`step` の並びと範囲・`duration_steps >= 1`、物理の駆動先への駆動。規則は [spec-format.md §3.7a](spec-format.md)） |
 | 8 | `MissingAsset` | 全パーツ参照素材のバイト列が無い（`assets` が Map / plain object でない、`bytes` が `Uint8Array` でない場合を含む） |
 | 9 | `AssetHashMismatch` | バイト列の SHA-256 が仕様内 `assets[id].sha256`、または `AssetBlob.sha256` と不一致 |
 
@@ -178,13 +178,21 @@ Violation = {
 | 文字列の表現 | `"` と `\` はバックスラッシュで、U+0000〜U+001F は `\u00xx`（小文字 16 進。`\n` も `\u000a`）、それ以外は UTF-8 のまま |
 | Int と Float | パース済みオブジェクトでは `1` と `1.0` を区別できないため、欄定義（スキーマ）で決める。Int 欄: `version`・`triangles` の添字・`validation.*`。それ以外の数値欄はすべて Float |
 | 表現できない範囲 | 絶対値が `2^53 - 1` を超える整数（`validation.random_seed` など）は JavaScript の number で厳密に表せないため、近似せず `InvalidSpec` で拒否する。孤立サロゲートを含む文字列、非有限の Float も同様 |
-| ダイジェスト | `digest` 欄を除いた `{format, spec, version}` を上記の規則で正規化し、UTF-8 の SHA-256。書き出し器の実出力（`test.sh` が生成する v2 サンプル）で一致を確認する |
+| ダイジェスト | `digest` 欄を除いた `{format, spec, version}` を上記の規則で正規化し、UTF-8 の SHA-256。書き出し器の実出力（`test.sh` が生成する v3 サンプル）で一致を確認する |
 | 評価規則・整列規則 | §3 のとおり参照実装と同一。参照実装との自動比較・CI 組み込みは段 2-4 の範囲 |
 
 `parts[].draw_order` の重複、物理の安定性、伸び率・重なり順の全域検査の扱いは `docs/spec-format.md` と同じ（`load` は拒否しない／検査しない）。
 
 ## 6. 範囲外（本段で扱わない）
 
-表情・モーション・口パク・顔追従入力（3-2 以降）、プレビューへの物理の統合（3-4）、moc3 等の取り込み・書き出し。
+口パク・顔追従入力（3-3 以降）、プレビューへの物理の統合（3-4）、moc3 等の取り込み・書き出し。
 
 （段 2-4 の適合試験は [conformance.md](conformance.md)、段 2-5 の WebGL2 レンダラとプレビューは [preview.md](preview.md)。`canonicalSpecJson` は素材ハッシュを差し替えた仕様の再署名用の補助で、境界の呼び出しではない。）
+
+## 段 3-2: 表情・モーションの再生は境界の外側
+
+境界の呼び出し（`load` / `set_params` / `step` / `frame`）は名前も型も変えない。表情・モーションの再生（`(仕様, ステップ番号 n)` から決まるパラメータ値）は、境界の**外側**の層（`browser/karakuri-playback.mjs`。外部依存なしの ES module）が計算し、呼び出し側が毎ステップ `set_params` に渡す。`play_motion` のような呼び出しは境界に足さない。
+
+- `expressionValues` / `motionValues` / `composeParams`（既定値 < 表情 < 入力 < モーションの上書き。物理の駆動先は出さない）は純関数で、内部状態を持たない。
+- 再生側の取り違え（範囲外・NaN・未知の ID・物理の駆動先）は、`set_params` が原子的に拒否し、状態を変えず、拒否ログに残す（既存の規則のまま。二重防御）。
+- 入力写像（顔追従・口パクの入力）の評価は 3-3。`composeParams` の `inputs` は、写像を通したあとのパラメータ値を受け取るだけ。

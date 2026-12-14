@@ -10,11 +10,16 @@ use karakuri.types.MeshSpec;
 use karakuri.types.MotionSpec;
 use karakuri.types.new_asset;
 use karakuri.types.new_conformance;
+use karakuri.types.new_expression;
+use karakuri.types.new_expression_value;
 use karakuri.types.new_input_mapping;
 use karakuri.types.new_invariants;
 use karakuri.types.new_mapping_key;
 use karakuri.types.new_mesh;
+use karakuri.types.new_motion_clip;
+use karakuri.types.new_motion_key;
 use karakuri.types.new_motion_spec;
+use karakuri.types.new_motion_track;
 use karakuri.types.new_order_invariant;
 use karakuri.types.new_param;
 use karakuri.types.new_part;
@@ -31,6 +36,7 @@ use karakuri.types.new_warp_deformer;
 use karakuri.types.new_warp_grid;
 use karakuri.types.new_warp_key;
 use karakuri.types.sha256_hex;
+use karakuri.types.with_playback;
 
 // Float 篩型によるパラメータ範囲の宣言（ADR 0001 決定 2）
 pub type HeadYaw = Float where self >= -30.0 && self <= 30.0;
@@ -127,6 +133,7 @@ fn build_spec_internal(variant: String) -> MotionSpec
   let mut params = List.new();
   params.push(new_param("head_yaw", "Float", -30.0, 30.0, default_head_yaw(), "deg"));
   params.push(new_param("hair_sway", "Float", -1.0, 1.0, default_hair_sway(), "ratio"));
+  params.push(new_param("eye_open", "Float", 0.0, 1.0, 1.0, "ratio"));
 
   // 3. 入力写像（カメラ頭X [-1, 1] -> head_yaw [-30, 30]）
   let mut map_keys = List.new();
@@ -167,6 +174,39 @@ fn build_spec_internal(variant: String) -> MotionSpec
   let mut step_dt = 0.016;
   let mut physics = List.new();
   physics.push(new_physics("phys_hair_sway", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.4, "hair_sway", 1.0, 4.0, 40.0));
+
+  // 7b. 表情・モーション（v3。ステップ番号で宣言する決定的な再生。ADR 0003 決定 2）
+  //   hair_sway は物理の駆動先なので、表情・モーションは eye_open と head_yaw だけを動かす
+  let mut expressions = List.new();
+  let mut ex_calm = List.new();
+  ex_calm.push(new_expression_value("eye_open", 1.0));
+  ex_calm.push(new_expression_value("head_yaw", 0.0));
+  expressions.push(new_expression("calm", ex_calm));
+  let mut ex_sleepy = List.new();
+  ex_sleepy.push(new_expression_value("eye_open", 0.2));
+  ex_sleepy.push(new_expression_value("head_yaw", -5.0));
+  expressions.push(new_expression("sleepy", ex_sleepy));
+  let mut motions = List.new();
+  // nod: ループ。head_yaw のキーに step == duration_steps（40）を含む（ループでは到達しない）。eye_open のキーは先頭が step 5（先頭キー以前は先頭値を保つ）・末尾が step 25（末尾キー以降は末尾値を保つ）
+  let mut nod_yaw = List.new();
+  nod_yaw.push(new_motion_key(0, 0.0));
+  nod_yaw.push(new_motion_key(10, 15.0));
+  nod_yaw.push(new_motion_key(40, 0.0));
+  let mut nod_eye = List.new();
+  nod_eye.push(new_motion_key(5, 1.0));
+  nod_eye.push(new_motion_key(15, 0.0));
+  nod_eye.push(new_motion_key(25, 1.0));
+  let mut nod_tracks = List.new();
+  nod_tracks.push(new_motion_track("eye_open", nod_eye));
+  nod_tracks.push(new_motion_track("head_yaw", nod_yaw));
+  motions.push(new_motion_clip("nod", true, 40, nod_tracks));
+  // sweep: ループなし。step == duration_steps（30）に到達でき、以降は最終値を保つ
+  let mut sweep_yaw = List.new();
+  sweep_yaw.push(new_motion_key(0, -20.0));
+  sweep_yaw.push(new_motion_key(30, 20.0));
+  let mut sweep_tracks = List.new();
+  sweep_tracks.push(new_motion_track("head_yaw", sweep_yaw));
+  motions.push(new_motion_clip("sweep", false, 30, sweep_tracks));
 
   // 8. 破綻条件・適合宣言
   let mut order_invs = List.new();
@@ -396,6 +436,131 @@ fn build_spec_internal(variant: String) -> MotionSpec
     physics = List.new();
     physics.push(new_physics("phys_too_tight", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.8, "hair_sway", 0.05, 0.2, 5.0));
   }
+  if variant == "expression_id_dup" {
+    let mut v = List.new();
+    v.push(new_expression_value("eye_open", 0.5));
+    expressions.push(new_expression("calm", v));
+  }
+  if variant == "expression_param_unknown" {
+    let mut v = List.new();
+    v.push(new_expression_value("ghost_param", 0.5));
+    expressions.push(new_expression("bad_unknown", v));
+  }
+  if variant == "expression_param_order" {
+    let mut v = List.new();
+    v.push(new_expression_value("head_yaw", 1.0));
+    v.push(new_expression_value("eye_open", 0.5));
+    expressions.push(new_expression("bad_order", v));
+  }
+  if variant == "expression_param_duplicate" {
+    let mut v = List.new();
+    v.push(new_expression_value("eye_open", 0.5));
+    v.push(new_expression_value("eye_open", 0.6));
+    expressions.push(new_expression("bad_dup", v));
+  }
+  if variant == "expression_value_range" {
+    let mut v = List.new();
+    v.push(new_expression_value("eye_open", 1.5));
+    expressions.push(new_expression("bad_range", v));
+  }
+  if variant == "expression_param_driven" {
+    let mut v = List.new();
+    v.push(new_expression_value("hair_sway", 0.5));
+    expressions.push(new_expression("bad_driven", v));
+  }
+  if variant == "motion_id_dup" {
+    let mut k = List.new();
+    k.push(new_motion_key(0, 0.0));
+    k.push(new_motion_key(5, 1.0));
+    let mut tr = List.new();
+    tr.push(new_motion_track("eye_open", k));
+    motions.push(new_motion_clip("nod", false, 5, tr));
+  }
+  if variant == "motion_duration" {
+    let mut k = List.new();
+    k.push(new_motion_key(0, 0.0));
+    k.push(new_motion_key(1, 1.0));
+    let mut tr = List.new();
+    tr.push(new_motion_track("eye_open", k));
+    motions.push(new_motion_clip("bad_duration", false, 0, tr));
+  }
+  if variant == "motion_track_unknown_param" {
+    let mut k = List.new();
+    k.push(new_motion_key(0, 0.0));
+    k.push(new_motion_key(5, 1.0));
+    let mut tr = List.new();
+    tr.push(new_motion_track("ghost_param", k));
+    motions.push(new_motion_clip("bad_unknown", false, 5, tr));
+  }
+  if variant == "motion_track_duplicate" {
+    let mut k1 = List.new();
+    k1.push(new_motion_key(0, 0.0));
+    k1.push(new_motion_key(5, 1.0));
+    let mut k2 = List.new();
+    k2.push(new_motion_key(0, 1.0));
+    k2.push(new_motion_key(5, 0.0));
+    let mut tr = List.new();
+    tr.push(new_motion_track("eye_open", k1));
+    tr.push(new_motion_track("eye_open", k2));
+    motions.push(new_motion_clip("bad_dup_track", false, 5, tr));
+  }
+  if variant == "motion_track_driven" {
+    let mut k = List.new();
+    k.push(new_motion_key(0, 0.0));
+    k.push(new_motion_key(5, 0.5));
+    let mut tr = List.new();
+    tr.push(new_motion_track("hair_sway", k));
+    motions.push(new_motion_clip("bad_driven", false, 5, tr));
+  }
+  if variant == "motion_key_count" {
+    let mut k = List.new();
+    k.push(new_motion_key(0, 0.5));
+    let mut tr = List.new();
+    tr.push(new_motion_track("eye_open", k));
+    motions.push(new_motion_clip("bad_one_key", false, 5, tr));
+  }
+  if variant == "motion_key_step_order" {
+    let mut k = List.new();
+    k.push(new_motion_key(0, 0.0));
+    k.push(new_motion_key(10, 1.0));
+    k.push(new_motion_key(5, 0.5));
+    let mut tr = List.new();
+    tr.push(new_motion_track("eye_open", k));
+    motions.push(new_motion_clip("bad_order", false, 10, tr));
+  }
+  if variant == "motion_key_step_duplicate" {
+    let mut k = List.new();
+    k.push(new_motion_key(0, 0.0));
+    k.push(new_motion_key(5, 1.0));
+    k.push(new_motion_key(5, 0.5));
+    let mut tr = List.new();
+    tr.push(new_motion_track("eye_open", k));
+    motions.push(new_motion_clip("bad_dup_step", false, 10, tr));
+  }
+  if variant == "motion_key_step_range" {
+    let mut k = List.new();
+    k.push(new_motion_key(0, 0.0));
+    k.push(new_motion_key(11, 1.0));
+    let mut tr = List.new();
+    tr.push(new_motion_track("eye_open", k));
+    motions.push(new_motion_clip("bad_step_range", false, 10, tr));
+  }
+  if variant == "motion_key_step_negative" {
+    let mut k = List.new();
+    k.push(new_motion_key(-1, 0.0));
+    k.push(new_motion_key(5, 1.0));
+    let mut tr = List.new();
+    tr.push(new_motion_track("eye_open", k));
+    motions.push(new_motion_clip("bad_step_negative", false, 10, tr));
+  }
+  if variant == "motion_key_value_range" {
+    let mut k = List.new();
+    k.push(new_motion_key(0, 0.0));
+    k.push(new_motion_key(5, 2.0));
+    let mut tr = List.new();
+    tr.push(new_motion_track("eye_open", k));
+    motions.push(new_motion_clip("bad_value", false, 5, tr));
+  }
   if variant == "physics_chain" {
     // 物理 A（head_yaw → hair_sway）の駆動先を、物理 B（hair_sway → tail_sway）が入力に使う連鎖。入力は各ステップ開始時点の値の写しから読む
     params.push(new_param("tail_sway", "Float", -1.0, 1.0, 0.0, "ratio"));
@@ -463,7 +628,7 @@ fn build_spec_internal(variant: String) -> MotionSpec
 
   let invariants = new_invariants(1.5, order_invs);
   let validation = new_validation_config(5, 16, 42, 60);
-  return new_motion_spec("siji_minimal", assets, params, input_mappings, meshes, deformers, parts, step_dt, physics, invariants, validation, conformance);
+  return with_playback(new_motion_spec("siji_minimal", assets, params, input_mappings, meshes, deformers, parts, step_dt, physics, invariants, validation, conformance), expressions, motions);
 }
 
 pub fn build_broken_variant(variant: String) -> Option<MotionSpec>
@@ -472,7 +637,7 @@ pub fn build_broken_variant(variant: String) -> Option<MotionSpec>
   ensures none
   effects none
 {
-  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" || variant == "wide_range_stretch" || variant == "mapping_uncovered_range" || variant == "conformance_neg_tol" || variant == "conformance_bad_digest" || variant == "step_dt_non_positive" || variant == "physics_dt_mismatch" || variant == "mesh_uv_mismatch" || variant == "part_opacity_out_of_range" || variant == "part_opacity_negative" || variant == "draw_order_tiebreak" || variant == "physics_target_duplicate" || variant == "physics_target_is_input" || variant == "physics_displacement_range" || variant == "physics_displacement_asymmetric" || variant == "physics_saturating" || variant == "physics_chain" {
+  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" || variant == "wide_range_stretch" || variant == "mapping_uncovered_range" || variant == "conformance_neg_tol" || variant == "conformance_bad_digest" || variant == "step_dt_non_positive" || variant == "physics_dt_mismatch" || variant == "mesh_uv_mismatch" || variant == "part_opacity_out_of_range" || variant == "part_opacity_negative" || variant == "draw_order_tiebreak" || variant == "physics_target_duplicate" || variant == "physics_target_is_input" || variant == "physics_displacement_range" || variant == "physics_displacement_asymmetric" || variant == "physics_saturating" || variant == "physics_chain" || variant == "expression_id_dup" || variant == "expression_param_unknown" || variant == "expression_param_order" || variant == "expression_param_duplicate" || variant == "expression_value_range" || variant == "expression_param_driven" || variant == "motion_id_dup" || variant == "motion_duration" || variant == "motion_track_unknown_param" || variant == "motion_track_duplicate" || variant == "motion_track_driven" || variant == "motion_key_count" || variant == "motion_key_step_order" || variant == "motion_key_step_duplicate" || variant == "motion_key_step_range" || variant == "motion_key_step_negative" || variant == "motion_key_value_range" {
     return Some(build_spec_internal(variant));
   }
   return None;

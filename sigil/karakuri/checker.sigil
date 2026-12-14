@@ -140,6 +140,33 @@ struct PPhysics {
   max_acceleration: Float,
 }
 
+struct PExprValue {
+  param_id: String,
+  value: Float,
+}
+
+struct PExpression {
+  id: String,
+  values: List<PExprValue>,
+}
+
+struct PMotionKey {
+  step: Int,
+  value: Float,
+}
+
+struct PMotionTrack {
+  param_id: String,
+  keys: List<PMotionKey>,
+}
+
+struct PMotion {
+  id: String,
+  looping: Bool,
+  duration_steps: Int,
+  tracks: List<PMotionTrack>,
+}
+
 struct POrderInv {
   front_part_id: String,
   back_part_id: String,
@@ -170,6 +197,8 @@ struct PSpec {
   parts: List<PPart>,
   step_dt: Float,
   physics: List<PPhysics>,
+  expressions: List<PExpression>,
+  motions: List<PMotion>,
   max_stretch_ratio: Float,
   order_invariants: List<POrderInv>,
   grid_steps: Int,
@@ -299,6 +328,29 @@ fn as_int(nodes: &List<JsonNode>, idx: Int) -> Option<Int>
     Some(n) => {
       match n {
         JsonNode.Int(v) => {
+          return Some(v);
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn as_bool(nodes: &List<JsonNode>, idx: Int) -> Option<Bool>
+  intent "ノードを真偽値として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Bool(v) => {
           return Some(v);
         }
         _ => {}
@@ -987,6 +1039,132 @@ fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
     }
   }
 
+  // expressions（v3）
+  let mut expressions = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "expressions")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("expressions 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let mut values = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "values")) {
+              Some(varr) => {
+                let mut j = 0;
+                while j < varr.len() {
+                  match varr.get(j) {
+                    Some(vi) => {
+                      if !is_object(&nodes, vi) {
+                        return Err("expressions.values 要素がオブジェクトでない");
+                      }
+                      let pid = req_str(&nodes, vi, "param_id")?;
+                      let val = req_float(&nodes, vi, "value")?;
+                      values.push(PExprValue { param_id: pid, value: val });
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("expressions.values が配列でない");
+              }
+            }
+            expressions.push(PExpression { id: id, values: values });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("expressions が配列でない");
+    }
+  }
+
+  // motions（v3）
+  let mut motions = List.new();
+  match as_array(&nodes, find_field(&nodes, spec_idx, "motions")) {
+    Some(arr) => {
+      let mut i = 0;
+      while i < arr.len() {
+        match arr.get(i) {
+          Some(item) => {
+            if !is_object(&nodes, item) {
+              return Err("motions 要素がオブジェクトでない");
+            }
+            let id = req_str(&nodes, item, "id")?;
+            let mut looping = false;
+            match as_bool(&nodes, find_field(&nodes, item, "loop")) {
+              Some(b) => {
+                looping = b;
+              }
+              None => {
+                return Err("motions.loop が真偽値でない");
+              }
+            }
+            let dur = req_int(&nodes, item, "duration_steps")?;
+            let mut tracks = List.new();
+            match as_array(&nodes, find_field(&nodes, item, "tracks")) {
+              Some(tarr) => {
+                let mut j = 0;
+                while j < tarr.len() {
+                  match tarr.get(j) {
+                    Some(ti) => {
+                      if !is_object(&nodes, ti) {
+                        return Err("motions.tracks 要素がオブジェクトでない");
+                      }
+                      let pid = req_str(&nodes, ti, "param_id")?;
+                      let mut keys = List.new();
+                      match as_array(&nodes, find_field(&nodes, ti, "keys")) {
+                        Some(karr) => {
+                          let mut k = 0;
+                          while k < karr.len() {
+                            match karr.get(k) {
+                              Some(ki) => {
+                                if !is_object(&nodes, ki) {
+                                  return Err("motions.tracks.keys 要素がオブジェクトでない");
+                                }
+                                let st = req_int(&nodes, ki, "step")?;
+                                let val = req_float(&nodes, ki, "value")?;
+                                keys.push(PMotionKey { step: st, value: val });
+                              }
+                              None => {}
+                            }
+                            k = k + 1;
+                          }
+                        }
+                        None => {
+                          return Err("motions.tracks.keys が配列でない");
+                        }
+                      }
+                      tracks.push(PMotionTrack { param_id: pid, keys: keys });
+                    }
+                    None => {}
+                  }
+                  j = j + 1;
+                }
+              }
+              None => {
+                return Err("motions.tracks が配列でない");
+              }
+            }
+            motions.push(PMotion { id: id, looping: looping, duration_steps: dur, tracks: tracks });
+          }
+          None => {}
+        }
+        i = i + 1;
+      }
+    }
+    None => {
+      return Err("motions が配列でない");
+    }
+  }
+
   // invariants
   let inv_idx = find_field(&nodes, spec_idx, "invariants");
   if !is_object(&nodes, inv_idx) {
@@ -1088,6 +1266,8 @@ fn parse_spec(nodes: &List<JsonNode>, spec_idx: Int) -> Result<PSpec, String>
     parts: parts,
     step_dt: step_dt,
     physics: physics,
+    expressions: expressions,
+    motions: motions,
     max_stretch_ratio: max_stretch,
     order_invariants: order_invs,
     grid_steps: gsteps,
@@ -1119,6 +1299,27 @@ fn find_asset(s: &PSpec, id: String) -> Int
     i = i + 1;
   }
   return -1;
+}
+
+fn is_physics_target(s: &PSpec, id: String) -> Bool
+  intent "パラメータが物理の駆動先（target_param_id）かを返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.physics.len() {
+    match s.physics.get(i) {
+      Some(ph) => {
+        if ph.target_param_id == id {
+          return true;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return false;
 }
 
 fn find_param(s: &PSpec, id: String) -> Int
@@ -1877,6 +2078,192 @@ fn run_static_checks(s: &PSpec, checks: &mut List<CheckItem>, ces: &mut List<Cou
   } else {
     all_ok = false;
     checks.push(CheckItem { id: "physics_targets", verdict: "counterexample", reason: "物理の駆動先の規則に違反がある" });
+  }
+
+  // 6c. 表情（v3。ADR 0003 決定 2）: ID・param_id の昇順と重複・未知の param_id・値の範囲・物理の駆動先
+  let mut expr_ok = true;
+  let mut ei = 0;
+  while ei < s.expressions.len() {
+    match s.expressions.get(ei) {
+      Some(ex) => {
+        let mut ej = 0;
+        while ej < ei {
+          match s.expressions.get(ej) {
+            Some(prev) => {
+              if prev.id == ex.id {
+                expr_ok = false;
+                push_static_ce(&mut ces, "expression_id", ex.id.clone(), "表情の ID が空または重複している");
+              }
+            }
+            None => {}
+          }
+          ej = ej + 1;
+        }
+        if ex.id == "" {
+          expr_ok = false;
+          push_static_ce(&mut ces, "expression_id", ex.id.clone(), "表情の ID が空または重複している");
+        }
+        let mut vi = 0;
+        while vi < ex.values.len() {
+          match ex.values.get(vi) {
+            Some(ev) => {
+              if vi > 0 {
+                match ex.values.get(vi - 1) {
+                  Some(pv) => {
+                    if pv.param_id >= ev.param_id {
+                      expr_ok = false;
+                      push_static_ce(&mut ces, "expression_param_order", ex.id.clone(), cat("表情の param_id が昇順でない、または重複している: ", ev.param_id.clone()));
+                    }
+                  }
+                  None => {}
+                }
+              }
+              let pi = find_param(&s, ev.param_id.clone());
+              if pi < 0 {
+                expr_ok = false;
+                push_static_ce(&mut ces, "expression_param_unknown", ex.id.clone(), cat("表情が未知の param_id を指す: ", ev.param_id.clone()));
+              } else {
+                match s.parameters.get(pi) {
+                  Some(pp) => {
+                    if ev.value < pp.min || ev.value > pp.max {
+                      expr_ok = false;
+                      push_static_ce(&mut ces, "expression_value_range", ex.id.clone(), cat("表情の値がパラメータの宣言範囲 [min, max] の外: ", pp.id.clone()));
+                    }
+                  }
+                  None => {}
+                }
+                if is_physics_target(&s, ev.param_id.clone()) {
+                  expr_ok = false;
+                  push_static_ce(&mut ces, "expression_param_driven", ex.id.clone(), cat("表情が物理の駆動先のパラメータを駆動している: ", ev.param_id.clone()));
+                }
+              }
+            }
+            None => {}
+          }
+          vi = vi + 1;
+        }
+      }
+      None => {}
+    }
+    ei = ei + 1;
+  }
+  if expr_ok {
+    checks.push(CheckItem { id: "expressions", verdict: "verified", reason: "表情の ID・param_id の昇順と重複・未知の param_id・値の範囲・物理の駆動先への駆動に違反が無い" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "expressions", verdict: "counterexample", reason: "表情の規則に違反がある" });
+  }
+
+  // 6d. モーション（v3）: ID・duration_steps・トラックの重複・未知の param_id・キーの個数・step の並びと範囲・値の範囲・物理の駆動先
+  let mut mot_ok = true;
+  let mut mi = 0;
+  while mi < s.motions.len() {
+    match s.motions.get(mi) {
+      Some(mo) => {
+        let mut mj = 0;
+        while mj < mi {
+          match s.motions.get(mj) {
+            Some(prev) => {
+              if prev.id == mo.id {
+                mot_ok = false;
+                push_static_ce(&mut ces, "motion_id", mo.id.clone(), "モーションの ID が空または重複している");
+              }
+            }
+            None => {}
+          }
+          mj = mj + 1;
+        }
+        if mo.id == "" {
+          mot_ok = false;
+          push_static_ce(&mut ces, "motion_id", mo.id.clone(), "モーションの ID が空または重複している");
+        }
+        if mo.duration_steps < 1 {
+          mot_ok = false;
+          push_static_ce(&mut ces, "motion_duration", mo.id.clone(), "duration_steps が 1 未満");
+        }
+        let mut ti = 0;
+        while ti < mo.tracks.len() {
+          match mo.tracks.get(ti) {
+            Some(tr) => {
+              let mut tj = 0;
+              while tj < ti {
+                match mo.tracks.get(tj) {
+                  Some(pt) => {
+                    if pt.param_id == tr.param_id {
+                      mot_ok = false;
+                      push_static_ce(&mut ces, "motion_track_duplicate", mo.id.clone(), cat("同じパラメータのトラックが複数ある: ", tr.param_id.clone()));
+                    }
+                  }
+                  None => {}
+                }
+                tj = tj + 1;
+              }
+              let pi = find_param(&s, tr.param_id.clone());
+              let mut pmin = 0.0;
+              let mut pmax = 0.0;
+              if pi < 0 {
+                mot_ok = false;
+                push_static_ce(&mut ces, "motion_track_unknown_param", mo.id.clone(), cat("モーションが未知の param_id を指す: ", tr.param_id.clone()));
+              } else {
+                match s.parameters.get(pi) {
+                  Some(pp) => {
+                    pmin = pp.min;
+                    pmax = pp.max;
+                  }
+                  None => {}
+                }
+                if is_physics_target(&s, tr.param_id.clone()) {
+                  mot_ok = false;
+                  push_static_ce(&mut ces, "motion_track_driven", mo.id.clone(), cat("モーションが物理の駆動先のパラメータを駆動している: ", tr.param_id.clone()));
+                }
+              }
+              if tr.keys.len() < 2 {
+                mot_ok = false;
+                push_static_ce(&mut ces, "motion_key_count", mo.id.clone(), cat("トラックのキーが 2 点未満: ", tr.param_id.clone()));
+              }
+              let mut ki = 0;
+              while ki < tr.keys.len() {
+                match tr.keys.get(ki) {
+                  Some(k) => {
+                    if k.step < 0 || k.step > mo.duration_steps {
+                      mot_ok = false;
+                      push_static_ce(&mut ces, "motion_key_step_range", mo.id.clone(), cat("キーの step が 0 以上 duration_steps 以下でない: ", tr.param_id.clone()));
+                    }
+                    if ki > 0 {
+                      match tr.keys.get(ki - 1) {
+                        Some(pk) => {
+                          if pk.step >= k.step {
+                            mot_ok = false;
+                            push_static_ce(&mut ces, "motion_key_step_order", mo.id.clone(), cat("キーの step が狭義単調増加でない: ", tr.param_id.clone()));
+                          }
+                        }
+                        None => {}
+                      }
+                    }
+                    if pi >= 0 && (k.value < pmin || k.value > pmax) {
+                      mot_ok = false;
+                      push_static_ce(&mut ces, "motion_key_value_range", mo.id.clone(), cat("キーの値がパラメータの宣言範囲 [min, max] の外: ", tr.param_id.clone()));
+                    }
+                  }
+                  None => {}
+                }
+                ki = ki + 1;
+              }
+            }
+            None => {}
+          }
+          ti = ti + 1;
+        }
+      }
+      None => {}
+    }
+    mi = mi + 1;
+  }
+  if mot_ok {
+    checks.push(CheckItem { id: "motions", verdict: "verified", reason: "モーションの ID・duration_steps・トラックの重複・未知の param_id・キーの個数と step の並び・値の範囲・物理の駆動先への駆動に違反が無い" });
+  } else {
+    all_ok = false;
+    checks.push(CheckItem { id: "motions", verdict: "counterexample", reason: "モーションの規則に違反がある" });
   }
 
   // 7. 適合宣言（conformance: 参照実装識別子・許容誤差）
@@ -3180,8 +3567,8 @@ fn evaluate_json(nodes: &List<JsonNode>, root: Int) -> EvalOutput
       return unverified_output("version 欄が欠落または整数でない", "");
     }
   }
-  if ver != 2 {
-    return unverified_output("版不一致: 非対応の karakuri-spec 版番号（対応版: 2）", "");
+  if ver != 3 {
+    return unverified_output("版不一致: 非対応の karakuri-spec 版番号（対応版: 3）", "");
   }
   let mut digest = "";
   match as_str(&nodes, find_field(&nodes, root, "digest")) {

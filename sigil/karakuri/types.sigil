@@ -152,6 +152,33 @@ pub struct ConformanceSpec {
   tolerances: TolerancesSpec,
 }
 
+pub struct ExpressionValue {
+  param_id: String,
+  value: Float,
+}
+
+pub struct ExpressionSpec {
+  id: String,
+  values: List<ExpressionValue>,
+}
+
+pub struct MotionKey {
+  step: Int,
+  value: Float,
+}
+
+pub struct MotionTrack {
+  param_id: String,
+  keys: List<MotionKey>,
+}
+
+pub struct MotionClip {
+  id: String,
+  looping: Bool,
+  duration_steps: Int,
+  tracks: List<MotionTrack>,
+}
+
 pub struct MotionSpec {
   name: String,
   assets: List<AssetSpec>,
@@ -162,6 +189,8 @@ pub struct MotionSpec {
   parts: List<PartSpec>,
   step_dt: Float,
   physics: List<PhysicsSpec>,
+  expressions: List<ExpressionSpec>,
+  motions: List<MotionClip>,
   invariants: InvariantsSpec,
   validation: ValidationConfig,
   conformance: ConformanceSpec,
@@ -364,7 +393,61 @@ pub fn new_motion_spec(name: String, assets: List<AssetSpec>, parameters: List<P
   ensures none
   effects none
 {
-  return MotionSpec { name: name, assets: assets, parameters: parameters, input_mappings: input_mappings, meshes: meshes, deformers: deformers, parts: parts, step_dt: step_dt, physics: physics, invariants: invariants, validation: validation, conformance: conformance };
+  return MotionSpec { name: name, assets: assets, parameters: parameters, input_mappings: input_mappings, meshes: meshes, deformers: deformers, parts: parts, step_dt: step_dt, physics: physics, expressions: List.new(), motions: List.new(), invariants: invariants, validation: validation, conformance: conformance };
+}
+
+pub fn with_playback(s: MotionSpec, expressions: List<ExpressionSpec>, motions: List<MotionClip>) -> MotionSpec
+  intent "表情・モーション（v3）を持たせた MotionSpec を返す（new_motion_spec は空の表情・モーションで構築する）"
+  requires none
+  ensures none
+  effects none
+{
+  return MotionSpec { name: s.name, assets: s.assets, parameters: s.parameters, input_mappings: s.input_mappings, meshes: s.meshes, deformers: s.deformers, parts: s.parts, step_dt: s.step_dt, physics: s.physics, expressions: expressions, motions: motions, invariants: s.invariants, validation: s.validation, conformance: s.conformance };
+}
+
+pub fn new_expression_value(param_id: String, value: Float) -> ExpressionValue
+  intent "ExpressionValue を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return ExpressionValue { param_id: param_id, value: value };
+}
+
+pub fn new_expression(id: String, values: List<ExpressionValue>) -> ExpressionSpec
+  intent "ExpressionSpec を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return ExpressionSpec { id: id, values: values };
+}
+
+pub fn new_motion_key(step: Int, value: Float) -> MotionKey
+  intent "MotionKey を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return MotionKey { step: step, value: value };
+}
+
+pub fn new_motion_track(param_id: String, keys: List<MotionKey>) -> MotionTrack
+  intent "MotionTrack を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return MotionTrack { param_id: param_id, keys: keys };
+}
+
+pub fn new_motion_clip(id: String, looping: Bool, duration_steps: Int, tracks: List<MotionTrack>) -> MotionClip
+  intent "MotionClip を構築する"
+  requires none
+  ensures none
+  effects none
+{
+  return MotionClip { id: id, looping: looping, duration_steps: duration_steps, tracks: tracks };
 }
 
 // --- 文字列・バイト・16進補助 ---
@@ -1370,6 +1453,96 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
   }
   let phys_i = b_arr(&mut b, phys_arr);
 
+  // expressions（v3）
+  let mut expr_arr = empty_ints();
+  i = 0;
+  while i < s.expressions.len() {
+    match s.expressions.get(i) {
+      Some(ex) => {
+        let mut vals = empty_ints();
+        let mut j = 0;
+        while j < ex.values.len() {
+          match ex.values.get(j) {
+            Some(ev) => {
+              let pid_i = b_str(&mut b, ev.param_id.clone());
+              let val_i = b_float(&mut b, ev.value);
+              let mut vf = empty_fields();
+              vf.push(JsonField.new("param_id", pid_i));
+              vf.push(JsonField.new("value", val_i));
+              vals.push(b_obj(&mut b, vf));
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        let id_i = b_str(&mut b, ex.id.clone());
+        let vals_i = b_arr(&mut b, vals);
+        let mut ef = empty_fields();
+        ef.push(JsonField.new("id", id_i));
+        ef.push(JsonField.new("values", vals_i));
+        expr_arr.push(b_obj(&mut b, ef));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let expr_i = b_arr(&mut b, expr_arr);
+
+  // motions（v3）
+  let mut mot_arr = empty_ints();
+  i = 0;
+  while i < s.motions.len() {
+    match s.motions.get(i) {
+      Some(mc) => {
+        let mut trs = empty_ints();
+        let mut j = 0;
+        while j < mc.tracks.len() {
+          match mc.tracks.get(j) {
+            Some(tr) => {
+              let mut ks = empty_ints();
+              let mut k = 0;
+              while k < tr.keys.len() {
+                match tr.keys.get(k) {
+                  Some(mk) => {
+                    let st_i = b_int(&mut b, mk.step);
+                    let v_i = b_float(&mut b, mk.value);
+                    let mut kf = empty_fields();
+                    kf.push(JsonField.new("step", st_i));
+                    kf.push(JsonField.new("value", v_i));
+                    ks.push(b_obj(&mut b, kf));
+                  }
+                  None => {}
+                }
+                k = k + 1;
+              }
+              let keys_i = b_arr(&mut b, ks);
+              let pid_i = b_str(&mut b, tr.param_id.clone());
+              let mut tf = empty_fields();
+              tf.push(JsonField.new("keys", keys_i));
+              tf.push(JsonField.new("param_id", pid_i));
+              trs.push(b_obj(&mut b, tf));
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        let dur_i = b_int(&mut b, mc.duration_steps);
+        let id_i = b_str(&mut b, mc.id.clone());
+        let loop_i = b_bool(&mut b, mc.looping);
+        let trs_i = b_arr(&mut b, trs);
+        let mut mf = empty_fields();
+        mf.push(JsonField.new("duration_steps", dur_i));
+        mf.push(JsonField.new("id", id_i));
+        mf.push(JsonField.new("loop", loop_i));
+        mf.push(JsonField.new("tracks", trs_i));
+        mot_arr.push(b_obj(&mut b, mf));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let mot_i = b_arr(&mut b, mot_arr);
+
   // invariants
   let mut ord_arr = empty_ints();
   i = 0;
@@ -1454,9 +1627,11 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
   spec_fs.push(JsonField.new("assets", assets_i));
   spec_fs.push(JsonField.new("conformance", conf_i));
   spec_fs.push(JsonField.new("deformers", defs_i));
+  spec_fs.push(JsonField.new("expressions", expr_i));
   spec_fs.push(JsonField.new("input_mappings", maps_i));
   spec_fs.push(JsonField.new("invariants", inv_i));
   spec_fs.push(JsonField.new("meshes", meshes_i));
+  spec_fs.push(JsonField.new("motions", mot_i));
   spec_fs.push(JsonField.new("name", name_i));
   spec_fs.push(JsonField.new("parameters", params_i));
   spec_fs.push(JsonField.new("parts", parts_i));
@@ -1467,20 +1642,20 @@ pub fn build_spec_node(b: &mut List<JsonNode>, s: &MotionSpec) -> Int
 }
 
 pub fn export_spec_json(s: &MotionSpec) -> Result<String, String>
-  intent "MotionSpecをダイジェスト付きの決定的仕様一覧JSON文字列（v2）へ書き出す"
+  intent "MotionSpecをダイジェスト付きの決定的仕様一覧JSON文字列（v3）へ書き出す"
   requires none
   ensures none
   effects none
 {
   let mut tmp = List.new();
   let spec_node = build_spec_node(&mut tmp, &s);
-  match compute_envelope_digest("karakuri-spec", 2, &tmp, spec_node) {
+  match compute_envelope_digest("karakuri-spec", 3, &tmp, spec_node) {
     Ok(digest) => {
       let mut out_nodes = List.new();
       let d_i = b_str(&mut out_nodes, digest);
       let f_i = b_str(&mut out_nodes, "karakuri-spec");
       let s_i = copy_canonical(&mut out_nodes, &tmp, spec_node);
-      let v_i = b_int(&mut out_nodes, 2);
+      let v_i = b_int(&mut out_nodes, 3);
       let mut root_fs = empty_fields();
       root_fs.push(JsonField.new("digest", d_i));
       root_fs.push(JsonField.new("format", f_i));
