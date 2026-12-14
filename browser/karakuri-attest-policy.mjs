@@ -7,10 +7,10 @@ const ALWAYS_BLOCKED = new Set(['InvalidSignature', 'RevokedKey', 'PolicyError']
 const MAX_WARN_MS = 90 * 24 * 60 * 60 * 1000; // warn の最大 90 日（ADR 0076 決定 3.2）
 
 // policy: { mode: 'enforce' | 'warn', expires_at?: <ms>, reason?: string }。省略時は enforce。
-// warn が有効なのは、mode が 'warn'・理由が空でない・期限が now より先で now から 90 日以内のときだけ。期限切れ・不備の warn は enforce に戻す。
+// warn が有効なのは、mode が 'warn'・理由が空白だけでない・期限が now より先で now から 90 日以内のときだけ。期限切れ・不備の warn は enforce に戻す。
 export function effectiveMode(policy, now) {
   if (!policy || policy.mode !== 'warn') return 'enforce';
-  const ok = typeof policy.reason === 'string' && policy.reason !== '' && Number.isFinite(policy.expires_at) && Number.isFinite(now)
+  const ok = typeof policy.reason === 'string' && policy.reason.trim() !== '' && Number.isFinite(policy.expires_at) && Number.isFinite(now)
     && policy.expires_at > now && policy.expires_at - now <= MAX_WARN_MS;
   return ok ? 'warn' : 'enforce';
 }

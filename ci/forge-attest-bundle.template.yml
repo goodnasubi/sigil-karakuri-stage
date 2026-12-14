@@ -44,8 +44,8 @@ jobs:
           out/checker out/spec.json > out/check-result.json
           code=$?
           set -e
-          # 終了コード 2（unverified）は束を作らない。0（verified）・1（反例あり）は束にできる。
-          [ "$code" -ne 2 ]
+          # 束にできるのは終了コード 0（verified）・1（反例あり）だけ。2（unverified）・異常終了（101 など）は失敗にする。
+          [ "$code" -eq 0 ] || [ "$code" -eq 1 ]
           out/bundle out/spec.json out/check-result.json out/bundle-dir \
             --exporter-sha256 "$(sha256sum out/export | cut -d' ' -f1)" \
             --checker-sha256 "$(sha256sum out/checker | cut -d' ' -f1)" \

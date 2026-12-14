@@ -61,6 +61,7 @@ test('warn の不備・期限切れは自動で enforce に戻る（理由なし
     '期限ちょうど': { ...WARN, expires_at: NOW },
     '90 日超': { ...WARN, expires_at: NOW + 90 * DAY + 1 },
     '理由が空': { ...WARN, reason: '' },
+    '理由が空白だけ': { ...WARN, reason: ' \t\n　' },
     '理由なし': { mode: 'warn', expires_at: NOW + DAY },
     '期限なし': { mode: 'warn', reason: 'x' },
     '期限が数値でない': { ...WARN, expires_at: '2027-01-01' },
@@ -136,14 +137,38 @@ function jobsOf(text) {
 }
 const KEY = /FORGE_ATTEST_SIGNING_KEY|signing[-_]key|\bsecrets\.|secrets:\s*inherit|id-token:\s*write/i;
 
-test('PR ジョブ: .github/workflows の全ワークフローは pull_request 系で動くものに署名鍵・シークレットを参照しない', () => {
+// シークレットに近づけてはならない起動条件（PR 系・コメント系・workflow_run など、未信頼の入力で動き得るもの）。
+// 許可リスト方式: これらのいずれかを含むワークフローは鍵・シークレットを参照しない。
+const UNTRUSTED_TRIGGER = /\b(pull_request\w*|workflow_run|issue_comment|issues|discussion\w*|pull_request_review\w*|fork|watch|check_run|check_suite|status)\b/;
+function triggersOf(text) {
+  const body = stripComments(text);
+  const idx = body.indexOf('\njobs:');
+  return idx >= 0 ? body.slice(0, idx) : body;
+}
+export function violatesIsolation(text) {
+  return UNTRUSTED_TRIGGER.test(triggersOf(text)) && KEY.test(stripComments(text));
+}
+
+test('起動条件の判定そのものの試験: workflow_run・コメント系・review 系・pull_request_target も鍵の参照を拒む', () => {
+  const wf = (on, body) => `name: x\non: ${on}\njobs:\n  a:\n    steps:\n      - run: ${body}\n`;
+  const bad = '${{ secrets.FORGE_ATTEST_SIGNING_KEY }}';
+  for (const on of ['pull_request', 'pull_request_target', 'pull_request_review', 'pull_request_review_comment', 'issue_comment', 'workflow_run', 'issues', 'discussion_comment']) {
+    assert.equal(violatesIsolation(wf(on, bad)), true, on);
+    assert.equal(violatesIsolation(wf(on, 'echo ok')), false, `${on}（参照なしは可）`);
+  }
+  assert.equal(violatesIsolation(wf('push', bad)), false, 'push（保護ブランチ）は対象外（署名の雛形の個別試験が見る）');
+  assert.equal(violatesIsolation(wf('[push, workflow_run]', '${{ secrets.X }}')), true, '複数の起動条件の 1 つでも未信頼なら拒む');
+  assert.equal(violatesIsolation(wf('pull_request', 'secrets: inherit')), true, 'secrets: inherit');
+});
+
+test('PR ジョブ: .github/workflows の全ワークフローは PR・コメント・workflow_run 等の起動条件で動くものに署名鍵・シークレットを参照しない', () => {
   const dir = join(ROOT, '.github/workflows');
   const files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f));
   assert.ok(files.includes('gate.yml'));
   for (const f of files) {
     const text = stripComments(readFileSync(join(dir, f), 'utf8'));
     assert.ok(!/pull_request_target/.test(text), `${f}: pull_request_target を使わない`);
-    if (/\bpull_request\b/.test(text)) assert.ok(!KEY.test(text), `${f}: PR で動くワークフローが鍵・シークレットを参照している`);
+    assert.ok(!violatesIsolation(text), `${f}: 未信頼の入力で動き得る起動条件のワークフローが鍵・シークレットを参照している`);
   }
   assert.ok(!/\bsecrets\./.test(stripComments(read('.github/workflows/gate.yml'))));
 });
@@ -152,7 +177,8 @@ test('署名の雛形: PR・pull_request_target で動かず、鍵を参照す�
   const text = read('ci/forge-attest-bundle.template.yml');
   const { jobs, head } = jobsOf(text);
   assert.deepEqual(Object.keys(jobs).sort(), ['build', 'sign']);
-  assert.ok(!/pull_request/.test(head), '雛形の起動条件に pull_request 系を含めない');
+  assert.ok(!UNTRUSTED_TRIGGER.test(head), '雛形の起動条件に PR 系・コメント系・workflow_run を含めない');
+  assert.ok(!/id-token/.test(text), 'id-token 権限を足さない（OIDC 経由の鍵の取り出しを許さない）');
   assert.match(head, /push:\s*\n\s*branches:\s*\[main\]/);
   assert.match(head, /release:\s*\n\s*types:\s*\[published\]/);
   assert.match(head, /permissions:\s*\n\s*contents:\s*read/);
