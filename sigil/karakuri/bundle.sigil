@@ -1,0 +1,403 @@
+module karakuri.bundle
+  targets server
+  trust none
+
+// Karakuri 段 4-2: 連携束（docs/spec-format.md §6。ADR 0004 決定 1）の書き出し CLI。
+// 仕様一覧 `spec.json`・検査結果 `check-result.json`（どちらも元のバイト列のまま）と、
+// 決定的なマニフェスト `bundle.json`（karakuri-bundle v1）を出力ディレクトリへ書く。
+// チェッカが unverified の検査結果からは束を作らない（§6.4 末尾）。
+// 使い方: bundle <spec.json> <check-result.json> <出力ディレクトリ> --exporter-sha256 <hex64> --checker-sha256 <hex64> [--source-repo <repo> --source-commit <hex40>]
+// 終了コード: 0=書いた、2=拒否・失敗（理由を標準エラーへ出す）。
+
+use karakuri.types.b_arr;
+use karakuri.types.b_int;
+use karakuri.types.b_obj;
+use karakuri.types.b_str;
+use karakuri.types.bytes_to_hex;
+use karakuri.types.cat;
+use karakuri.types.empty_fields;
+use karakuri.types.empty_ints;
+use karakuri.types.is_hex64;
+
+fn find_field(nodes: &List<JsonNode>, obj_idx: Int, key: String) -> Int
+  intent "JSONオブジェクトから指定キーの子ノード番号を返す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  match nodes.get(obj_idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Object(fields) => {
+          let mut i = 0;
+          while i < fields.len() {
+            match fields.get(i) {
+              Some(f) => {
+                if f.name() == key {
+                  return f.index();
+                }
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return -1;
+}
+
+fn as_str(nodes: &List<JsonNode>, idx: Int) -> Option<String>
+  intent "ノードを文字列として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Str(s) => {
+          return Some(s.clone());
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn as_int(nodes: &List<JsonNode>, idx: Int) -> Option<Int>
+  intent "ノードを整数として読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return None;
+  }
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Int(v) => {
+          return Some(v);
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return None;
+}
+
+fn str_field(nodes: &List<JsonNode>, obj_idx: Int, key: String) -> Option<String>
+  intent "オブジェクトの文字列欄を読む"
+  requires none
+  ensures none
+  effects none
+{
+  return as_str(&nodes, find_field(&nodes, obj_idx, key));
+}
+
+fn fail(msg: String) -> Int
+  intent "拒否理由を標準エラーへ出して終了コード 2 で終える"
+  requires none
+  ensures none
+  effects console, process
+{
+  console.err(&msg);
+  process.exit(2);
+  return 2;
+}
+
+fn sha_hex(b: &Bytes) -> String
+  intent "バイト列の SHA-256 を 64 文字小文字 16 進で返す"
+  requires none
+  ensures none
+  effects none
+{
+  let d = sha256(&b);
+  return bytes_to_hex(&d);
+}
+
+fn file_entry(b: &mut List<JsonNode>, path: String, role: String, sha: String, size: Int) -> Int
+  intent "マニフェストの files の 1 要素（キー辞書順）を作る"
+  requires none
+  ensures none
+  effects none
+{
+  let mut f = empty_fields();
+  f.push(JsonField.new("bytes", b_int(&mut b, size)));
+  f.push(JsonField.new("path", b_str(&mut b, path)));
+  f.push(JsonField.new("role", b_str(&mut b, role)));
+  f.push(JsonField.new("sha256", b_str(&mut b, sha)));
+  return b_obj(&mut b, f);
+}
+
+fn tool_entry(b: &mut List<JsonNode>, id: String, sha: String) -> Int
+  intent "generator の exporter／checker（id・sha256）を作る"
+  requires none
+  ensures none
+  effects none
+{
+  let mut f = empty_fields();
+  f.push(JsonField.new("id", b_str(&mut b, id)));
+  f.push(JsonField.new("sha256", b_str(&mut b, sha)));
+  return b_obj(&mut b, f);
+}
+
+pub fn main() -> Int
+  intent "検査結果が unverified でないときだけ、連携束の 3 ファイルを決定的に書き出す"
+  requires none
+  ensures none
+  effects console, env, fs.read, fs.write, process
+{
+  let args = env.args();
+  let mut pos = empty_strs();
+  let mut exporter_sha = "";
+  let mut checker_sha = "";
+  let mut source_repo = "";
+  let mut source_commit = "";
+  let mut i = 0;
+  while i < args.len() {
+    let mut a = "";
+    match args.get(i) {
+      Some(x) => {
+        a = x.clone();
+      }
+      None => {}
+    }
+    if a == "--exporter-sha256" || a == "--checker-sha256" || a == "--source-repo" || a == "--source-commit" {
+      let mut v = "";
+      match args.get(i + 1) {
+        Some(x) => {
+          v = x.clone();
+        }
+        None => {
+          return fail(cat("引数に値が無い: ", a));
+        }
+      }
+      if a == "--exporter-sha256" {
+        exporter_sha = v.clone();
+      }
+      if a == "--checker-sha256" {
+        checker_sha = v.clone();
+      }
+      if a == "--source-repo" {
+        source_repo = v.clone();
+      }
+      if a == "--source-commit" {
+        source_commit = v.clone();
+      }
+      i = i + 2;
+    } else {
+      pos.push(a);
+      i = i + 1;
+    }
+  }
+  if pos.len() != 3 {
+    return fail("使い方: bundle <spec.json> <check-result.json> <出力ディレクトリ> --exporter-sha256 <hex64> --checker-sha256 <hex64> [--source-repo <repo> --source-commit <hex40>]");
+  }
+  if !is_hex64(&exporter_sha) || !is_hex64(&checker_sha) {
+    return fail("MissingField: --exporter-sha256・--checker-sha256 は 64 文字小文字 16 進が要る");
+  }
+  // source: 両方空（ソースなしの明示）か、repo が空でなく commit が 40 文字小文字 16 進
+  if (source_repo == "") != (source_commit == "") {
+    return fail("MissingField: source の repo と commit は両方指定するか両方省略する（片方だけは不可）");
+  }
+  if source_commit != "" && !is_hex40(&source_commit) {
+    return fail("MissingField: --source-commit は 40 文字小文字 16 進が要る");
+  }
+  let spec_path = str_at(&pos, 0);
+  let res_path = str_at(&pos, 1);
+  let out_dir = str_at(&pos, 2);
+
+  let mut spec_bytes = Bytes.new();
+  match fs.read_bytes(&Path.new(&spec_path), 16777216) {
+    Ok(bs) => {
+      spec_bytes = bs;
+    }
+    Err(_) => {
+      return fail(cat("SizeLimitExceeded または読めない: ", spec_path));
+    }
+  }
+  let mut res_bytes = Bytes.new();
+  match fs.read_bytes(&Path.new(&res_path), 1048576) {
+    Ok(bs) => {
+      res_bytes = bs;
+    }
+    Err(_) => {
+      return fail(cat("SizeLimitExceeded または読めない: ", res_path));
+    }
+  }
+
+  // 検査結果: 判定・spec_digest・仕様名
+  let mut res_digest = "";
+  let mut res_name = "";
+  match json.parse(&res_bytes) {
+    Ok(rv) => {
+      let rn = rv.nodes();
+      let rr = rv.root();
+      if str_field(&rn, rr, "format").unwrap_or("") != "karakuri-check-result" || as_int(&rn, find_field(&rn, rr, "version")).unwrap_or(0) != 1 {
+        return fail("UnknownFormat: 検査結果の format・version が karakuri-check-result v1 でない");
+      }
+      let verdict = str_field(&rn, rr, "verdict").unwrap_or("");
+      if verdict == "unverified" {
+        return fail("束を作らない: 検査結果が unverified（仕様との結び付けが取れない結果）");
+      }
+      if verdict != "verified" && verdict != "counterexample" {
+        return fail("UnknownFormat: 検査結果の verdict が既知の値でない");
+      }
+      res_digest = str_field(&rn, rr, "spec_digest").unwrap_or("");
+      res_name = str_field(&rn, rr, "spec_name").unwrap_or("");
+    }
+    Err(_) => {
+      return fail("MissingField: 検査結果が JSON として読めない");
+    }
+  }
+
+  // 仕様: digest・仕様名（digest の再計算は検査結果が unverified でないことで担保済み。結び付け 3 を確かめる）
+  let mut spec_digest = "";
+  let mut spec_name = "";
+  match json.parse(&spec_bytes) {
+    Ok(sv) => {
+      let sn = sv.nodes();
+      let sr = sv.root();
+      if str_field(&sn, sr, "format").unwrap_or("") != "karakuri-spec" || as_int(&sn, find_field(&sn, sr, "version")).unwrap_or(0) != 3 {
+        return fail("UnknownFormat: 仕様の format・version が karakuri-spec v3 でない");
+      }
+      spec_digest = str_field(&sn, sr, "digest").unwrap_or("");
+      spec_name = str_field(&sn, find_field(&sn, sr, "spec"), "name").unwrap_or("");
+    }
+    Err(_) => {
+      return fail("MissingField: 仕様が JSON として読めない");
+    }
+  }
+  if !is_hex64(&spec_digest) || spec_name == "" {
+    return fail("MissingField: 仕様の digest または spec.name が読めない");
+  }
+  if res_digest != spec_digest || res_name != spec_name {
+    return fail("SpecDigestMismatch: 検査結果の spec_digest・spec_name が仕様と一致しない");
+  }
+
+  // マニフェスト（キー辞書順。正規 JSON）
+  let mut b = List.new();
+  let mut files = empty_ints();
+  files.push(file_entry(&mut b, "check-result.json", "check_result", sha_hex(&res_bytes), res_bytes.byte_len()));
+  files.push(file_entry(&mut b, "spec.json", "spec", sha_hex(&spec_bytes), spec_bytes.byte_len()));
+  let files_i = b_arr(&mut b, files);
+  let mut gen = empty_fields();
+  gen.push(JsonField.new("checker", tool_entry(&mut b, "karakuri.checker", checker_sha)));
+  gen.push(JsonField.new("exporter", tool_entry(&mut b, "karakuri.export", exporter_sha)));
+  gen.push(JsonField.new("reference_impl", b_str(&mut b, "karakuri.reference")));
+  gen.push(JsonField.new("spec_version", b_int(&mut b, 3)));
+  let gen_i = b_obj(&mut b, gen);
+  let mut src = empty_fields();
+  src.push(JsonField.new("commit", b_str(&mut b, source_commit)));
+  src.push(JsonField.new("repo", b_str(&mut b, source_repo)));
+  let src_i = b_obj(&mut b, src);
+  let mut top = empty_fields();
+  top.push(JsonField.new("files", files_i));
+  top.push(JsonField.new("format", b_str(&mut b, "karakuri-bundle")));
+  top.push(JsonField.new("generator", gen_i));
+  top.push(JsonField.new("source", src_i));
+  top.push(JsonField.new("spec_digest", b_str(&mut b, spec_digest)));
+  top.push(JsonField.new("spec_name", b_str(&mut b, spec_name)));
+  top.push(JsonField.new("version", b_int(&mut b, 1)));
+  let root = b_obj(&mut b, top);
+  let val = JsonValue.new(b, root);
+  let mut manifest = Bytes.new();
+  match json.stringify(&val) {
+    Ok(mb) => {
+      manifest = mb;
+    }
+    Err(_) => {
+      return fail("マニフェストの書き出しに失敗した");
+    }
+  }
+
+  match fs.create_dir_all(&Path.new(&out_dir)) {
+    Ok(_) => {}
+    Err(_) => {
+      return fail(cat("出力ディレクトリを作れない: ", out_dir));
+    }
+  }
+  match fs.write_bytes(&Path.new(&cat(out_dir.clone(), "/spec.json")), &spec_bytes, 16777216) {
+    Ok(_) => {}
+    Err(_) => {
+      return fail("spec.json を書けない");
+    }
+  }
+  match fs.write_bytes(&Path.new(&cat(out_dir.clone(), "/check-result.json")), &res_bytes, 1048576) {
+    Ok(_) => {}
+    Err(_) => {
+      return fail("check-result.json を書けない");
+    }
+  }
+  match fs.write_bytes(&Path.new(&cat(out_dir.clone(), "/bundle.json")), &manifest, 65536) {
+    Ok(_) => {}
+    Err(_) => {
+      return fail("bundle.json を書けない");
+    }
+  }
+  process.exit(0);
+  return 0;
+}
+
+fn str_at(l: &List<String>, i: Int) -> String
+  intent "文字列リストの i 番目を返す（範囲外は空）"
+  requires none
+  ensures none
+  effects none
+{
+  match l.get(i) {
+    Some(x) => {
+      return x.clone();
+    }
+    None => {}
+  }
+  return "";
+}
+
+fn empty_strs() -> List<String>
+  intent "空の文字列リストを返す"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn is_hex40(s: &String) -> Bool
+  intent "文字列が 40 文字の小文字 16 進数か判定する"
+  requires none
+  ensures none
+  effects none
+{
+  let bs = s.as_bytes();
+  if bs.byte_len() != 40 {
+    return false;
+  }
+  let mut i = 0;
+  while i < 40 {
+    match bs.get(i) {
+      Some(c) => {
+        let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102);
+        if !ok {
+          return false;
+        }
+      }
+      None => {
+        return false;
+      }
+    }
+    i = i + 1;
+  }
+  return true;
+}
