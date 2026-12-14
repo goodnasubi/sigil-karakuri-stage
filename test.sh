@@ -1,5 +1,5 @@
 #!/bin/sh
-# Karakuri 段1〜2-1 仕様チェッカ・書き出し器・Sigil 参照実装のテスト。
+# Karakuri 段1〜2-2 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込みのテスト。
 # sigil が PATH にある前提（CI では版固定で build する）。
 set -eu
 cd "$(dirname "$0")"
@@ -360,5 +360,8 @@ expect_ref_invalid transform_keys_one "変換デフォーマは2点以上のキ�
 expect_ref_invalid transform_keys_desc "変換デフォーマのキー点が昇順でない" 's/"param":-30.0,"rot_deg":-8.0/"param":5.0,"rot_deg":-8.0/'
 expect_ref_invalid warp_keys_one "ワープデフォーマは2点以上のキーが必要" -e 's/,{"offsets":\[\[0.0,0.0\],\[0.0,0.0\],\[0.0,0.0\],\[0.0,0.0\]\],"param":0.0}//' -e 's/,{"offsets":\[\[12.0,0.0\],\[12.0,0.0\],\[0.0,0.0\],\[0.0,0.0\]\],"param":1.0}//'
 expect_ref_invalid warp_keys_desc "ワープデフォーマのキー点が昇順でない" 's/\],"param":-1.0}/],"param":2.0}/'
+
+# 段2-2 PSD 取り込みツール（Python 3 標準ライブラリのみ）
+python3 tools/test_psd_import.py
 
 echo "全テスト合格"
