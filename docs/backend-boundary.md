@@ -7,6 +7,7 @@ ADR 0002 決定 4「境界の呼び出しの具体的な型（型付き・名前
 - 実装: `browser/karakuri-backend.mjs`（外部依存なしの素の ES module。ブラウザと Node.js の両方でそのまま読み込める。
   `node:` import・`process`・`Buffer` を使わない。SHA-256 は同期の自前実装で、WebCrypto の非同期 API に依存しない）
 - 試験: `browser/test_backend.mjs`（`test.sh` から Node.js で実行する）
+- 適合試験（参照実装との自動比較）: [conformance.md](conformance.md)
 - 評価規則の共有先: `docs/spec-format.md` §3.5 と Sigil 参照実装 `sigil/karakuri/reference.sigil`
 
 ## 1. 呼び出し
