@@ -220,34 +220,102 @@ await test('「任意の値を送る」フォーム: 空欄を黙って 0 にし
   assert.match(renderDriveInfo({ k: 3, n: 2, dropped: 1, rejected: 4, running: true }), /再生中.*ステップ 3.*捨てた.*1.*拒否 4/);
 });
 
+/**
+ * コメントを除く（文字列リテラル '…' "…" `…` の中の `//`・`/*` はコメントとして扱わない）。行数は保つ。
+ * 正規表現リテラルは区別しない（ページのソースには `/'/` のような引用符を含む正規表現を置かない前提。置けば検査の対象が増える側に倒れる）。
+ */
+export function stripComments(text) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    const d = text[i + 1];
+    if (c === '/' && d === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+    } else if (c === '/' && d === '*') {
+      const end = text.indexOf('*/', i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      out += text.slice(i, stop).replace(/[^\n]/g, ' ');
+      i = stop;
+    } else if (c === "'" || c === '"' || c === '`') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c) j += text[j] === '\\' ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
+
+/**
+ * 静的な import 先を取り出す（import 'x' / import … from 'x' / export … from 'x'、単一・二重引用符）。
+ * `import`・`export … from` の語を数え、取り出せなかった形（追跡できない import）が 1 つでもあれば `unparsed` に数える（試験が落ちる）。
+ */
+export function importSpecifiers(code) {
+  const specs = [];
+  const q = `(['"])([^'"\n]+)\\1`;
+  const forms = [new RegExp(`(?:^|[^\\w$.])import\\s*${q}`, 'g'), new RegExp(`(?:^|[^\\w$.])import\\s+[^;'"]*?\\bfrom\\s*${q}`, 'g'), new RegExp(`(?:^|[^\\w$.])export\\s+[^;'"]*?\\bfrom\\s*${q}`, 'g')];
+  for (const re of forms) for (const m of code.matchAll(re)) specs.push(m[2]);
+  const keywords = [...code.matchAll(/(?:^|[^\w$.])import\b(?!\s*\()/g)].length + [...code.matchAll(/(?:^|[^\w$.])export\s+[^;'"]*?\bfrom\b/g)].length;
+  return { specs, unparsed: keywords - specs.length };
+}
+
+await test('静的試験の道具: コメント除去は文字列を尊重し、import は両引用符・副作用・再輸出を追い、追えない形は落とす（クマ P2）', () => {
+  const hidden = 'const s = " // "; fetch(s);';
+  assert.ok(stripComments(hidden).includes('fetch'), '文字列内の // 以降をコメントとして消さない');
+  assert.ok(stripComments("const u = 'http://x'; // fetch(1)\n").includes('http://x'));
+  assert.ok(!stripComments("a(); // fetch(1)\nb();").includes('fetch'));
+  assert.ok(!stripComments('/* fetch\n fetch */ x();').includes('fetch'));
+  assert.equal(stripComments('/* a\nb */ x').split('\n').length, 2, '行数を保つ');
+  assert.ok(stripComments('const t = `// fetch`;').includes('fetch'), 'テンプレート文字列の中');
+  const spec = (src) => importSpecifiers(stripComments(src));
+  assert.deepEqual(spec("import './x.mjs';"), { specs: ['./x.mjs'], unparsed: 0 }, '副作用 import');
+  assert.deepEqual(spec('import { a } from "./y.mjs";'), { specs: ['./y.mjs'], unparsed: 0 }, '二重引用符');
+  assert.deepEqual(spec("export { a } from './z.mjs';"), { specs: ['./z.mjs'], unparsed: 0 }, '再輸出');
+  assert.deepEqual(spec("export * from './w.mjs';"), { specs: ['./w.mjs'], unparsed: 0 }, 'export *');
+  assert.deepEqual(spec("import a, { b as c } from './v.mjs';\nimport * as d from \"../u.mjs\";"), { specs: ['./v.mjs', '../u.mjs'], unparsed: 0 });
+  assert.deepEqual(spec("import {\n  a,\n  b,\n} from './m.mjs';"), { specs: ['./m.mjs'], unparsed: 0 }, '複数行');
+  assert.deepEqual(spec("// import './no.mjs';\nconst x = 1;"), { specs: [], unparsed: 0 }, 'コメントの import は数えない');
+  assert.ok(spec('import x from y;').unparsed > 0, '追えない形は unparsed に数える');
+  assert.ok(spec("import x = require('y');").unparsed > 0);
+  assert.ok(spec("export { a } from `./t.mjs`;").unparsed > 0, '引用符以外');
+});
+
 await test('静的なプライバシー試験（プレビュー全体）: ページが読む全ソースに fetch・XMLHttpRequest・WebSocket・sendBeacon・MediaRecorder・getUserMedia・toDataURL・toBlob・外部 URL が無い', () => {
   const forbidden = ['fetch', 'XMLHttpRequest', 'WebSocket', 'sendBeacon', 'MediaRecorder', 'getUserMedia', 'toDataURL', 'toBlob', 'EventSource', 'AudioContext', 'MediaStream', 'navigator', 'localStorage', 'sessionStorage', 'indexedDB', 'Worker(', 'postMessage', 'eval(', 'new Function'];
-  const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((l) => l.replace(/(^|\s)\/\/.*$/, '')).join('\n');
-  // ページの入口から相対 import をたどった全ファイル（data/preview-data.mjs は生成データなので別に確かめる）
+  // ページの入口から静的 import（副作用・再輸出・両引用符を含む）をたどった全ファイル。追えない import の形があれば落とす（黙って検査から外さない）。
+  // data/preview-data.mjs は生成データなので別に確かめる。
   const entry = resolve(here, 'preview/preview.mjs');
   const seen = new Set();
   const queue = [entry];
+  const code = new Map();
   while (queue.length > 0) {
     const f = queue.pop();
     if (seen.has(f)) continue;
     seen.add(f);
     if (f.endsWith('preview-data.mjs')) continue;
-    const text = readFileSync(f, 'utf8');
-    for (const m of strip(text).matchAll(/(?:^|\n)\s*import\s[^;]*?from\s+'([^']+)'/g)) {
-      assert.ok(m[1].startsWith('./') || m[1].startsWith('../'), `${f}: 外部の import ${m[1]}`);
-      queue.push(resolve(dirname(f), m[1]));
+    const text = stripComments(readFileSync(f, 'utf8'));
+    code.set(f, text);
+    const { specs, unparsed } = importSpecifiers(text);
+    assert.equal(unparsed, 0, `${f}: 追えない import の形がある（静的な import / export … from の単純な形にするか、試験の追跡を広げる）`);
+    for (const sp of specs) {
+      assert.ok(sp.startsWith('./') || sp.startsWith('../'), `${f}: 外部の import ${sp}`);
+      queue.push(resolve(dirname(f), sp));
     }
   }
-  const files = [...seen].filter((f) => !f.endsWith('preview-data.mjs')).map((f) => f.slice(here.length + 1)).sort();
+  const files = [...code.keys()].map((f) => f.slice(here.length + 1)).sort();
   for (const need of ['preview/preview.mjs', 'preview/preview-driver.mjs', 'preview/preview-model.mjs', 'preview/preview-view.mjs', 'karakuri-input.mjs', 'karakuri-playback.mjs', 'karakuri-clock.mjs', 'karakuri-renderer.mjs', 'karakuri-backend.mjs']) {
     assert.ok(files.includes(need), `${need} がページの import に含まれ、検査される: ${files.join(', ')}`);
   }
   const html = readFileSync(resolve(here, 'preview/index.html'), 'utf8');
-  const sources = [...files.map((f) => [f, strip(readFileSync(resolve(here, f), 'utf8'))]), ['preview/index.html', html]];
-  for (const [f, code] of sources) {
-    for (const word of forbidden) assert.ok(!code.includes(word), `${f} に ${word} が含まれる`);
-    assert.ok(!/https?:\/\//.test(code), `${f} に外部 URL が含まれる`);
-    assert.ok(!/\bimport\s*\(/.test(code), `${f} に動的 import が含まれる`);
+  const sources = [...files.map((f) => [f, code.get(resolve(here, f))]), ['preview/index.html', html]];
+  for (const [f, text] of sources) {
+    for (const word of forbidden) assert.ok(!text.includes(word), `${f} に ${word} が含まれる`);
+    assert.ok(!/https?:\/\//.test(text), `${f} に外部 URL が含まれる`);
+    assert.ok(!/\bimport\s*\(/.test(text), `${f} に動的 import が含まれる`);
   }
   assert.ok(!/<script(?![^>]*type="module"[^>]*src="\.\/)/.test(html.replace(/<script type="module" src="\.\/preview\.mjs"><\/script>/, '')), '外部スクリプトを読まない');
   assert.ok(!/<(?:img|iframe|video|audio|link|form)[^>]*(?:src|href|action)=/i.test(html.replace(/<form id="raw-form">/, '')), '外部資源を読み込まない');
