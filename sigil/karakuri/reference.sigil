@@ -1057,6 +1057,17 @@ fn contains_str(xs: &List<String>, v: String) -> Bool
   return false;
 }
 
+fn sq_dist(a: &RVec2, b: &RVec2) -> Float
+  intent "2頂点間の距離の2乗を返す（退化三角形の判定用）"
+  requires none
+  ensures none
+  effects none
+{
+  let dx = a.x - b.x;
+  let dy = a.y - b.y;
+  return dx * dx + dy * dy;
+}
+
 fn validate_spec_for_eval(s: &RSpec) -> Result<Int, String>
   intent "フレーム評価前に v2 仕様の必須契約（conformance・step_dt・UV・opacity・参照・循環なし）を検証する"
   requires none
@@ -1096,11 +1107,30 @@ fn validate_spec_for_eval(s: &RSpec) -> Result<Int, String>
   if !is_finite_f(s.conformance.tol_draw_order.abs) || s.conformance.tol_draw_order.abs < 0.0 || !is_finite_f(s.conformance.tol_draw_order.rel) || s.conformance.tol_draw_order.rel < 0.0 {
     return Err("conformance.tolerances.draw_order が不正");
   }
+  let mut seen_assets = List.new();
+  i = 0;
+  while i < s.assets.len() {
+    match s.assets.get(i) {
+      Some(a) => {
+        if a.id == "" || contains_str(&seen_assets, a.id.clone()) {
+          return Err(cat("素材 ID が空または重複: ", a.id.clone()));
+        }
+        seen_assets.push(a.id.clone());
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let mut seen_params = List.new();
   i = 0;
   while i < s.parameters.len() {
     match s.parameters.get(i) {
       Some(p) => {
-        if p.id == "" || p.param_type != "Float" || p.min > p.max || p.default_val < p.min || p.default_val > p.max {
+        if p.id == "" || contains_str(&seen_params, p.id.clone()) {
+          return Err(cat("パラメータ ID が空または重複: ", p.id.clone()));
+        }
+        seen_params.push(p.id.clone());
+        if p.param_type != "Float" || p.min > p.max || p.default_val < p.min || p.default_val > p.max {
           return Err(cat("パラメータ定義が不正: ", p.id.clone()));
         }
       }
@@ -1108,25 +1138,99 @@ fn validate_spec_for_eval(s: &RSpec) -> Result<Int, String>
     }
     i = i + 1;
   }
+  let mut seen_meshes = List.new();
   i = 0;
   while i < s.meshes.len() {
     match s.meshes.get(i) {
       Some(m) => {
+        if m.id == "" || contains_str(&seen_meshes, m.id.clone()) {
+          return Err(cat("メッシュ ID が空または重複: ", m.id.clone()));
+        }
+        seen_meshes.push(m.id.clone());
         if m.vertices.len() < 3 || m.triangles.len() < 1 {
           return Err(cat("メッシュの頂点または三角形が不足: ", m.id.clone()));
         }
         if m.uvs.len() != m.vertices.len() {
           return Err(cat("メッシュの uvs 数が vertices 数と一致しない: ", m.id.clone()));
         }
+        let vn = m.vertices.len();
+        let mut ti = 0;
+        while ti < m.triangles.len() {
+          match m.triangles.get(ti) {
+            Some(t) => {
+              if t.a < 0 || t.a >= vn || t.b < 0 || t.b >= vn || t.c < 0 || t.c >= vn {
+                return Err(cat("三角形の頂点インデックスが範囲外: ", m.id.clone()));
+              }
+              if t.a == t.b || t.b == t.c || t.c == t.a {
+                return Err(cat("三角形の頂点インデックスが重複: ", m.id.clone()));
+              }
+              match m.vertices.get(t.a) {
+                Some(va) => {
+                  match m.vertices.get(t.b) {
+                    Some(vb) => {
+                      match m.vertices.get(t.c) {
+                        Some(vc) => {
+                          if sq_dist(&va, &vb) <= 0.0 || sq_dist(&vb, &vc) <= 0.0 || sq_dist(&vc, &va) <= 0.0 {
+                            return Err(cat("基準姿勢で辺長0の退化三角形がある: ", m.id.clone()));
+                          }
+                        }
+                        None => {}
+                      }
+                    }
+                    None => {}
+                  }
+                }
+                None => {}
+              }
+            }
+            None => {}
+          }
+          ti = ti + 1;
+        }
       }
       None => {}
     }
     i = i + 1;
   }
+  let mut seen_defs = List.new();
   i = 0;
   while i < s.deformers.len() {
     match s.deformers.get(i) {
       Some(d) => {
+        if d.id == "" || contains_str(&seen_defs, d.id.clone()) {
+          return Err(cat("デフォーマ ID が空または重複: ", d.id.clone()));
+        }
+        seen_defs.push(d.id.clone());
+        if d.kind == "transform" {
+          if d.transform_keys.len() < 2 {
+            return Err(cat("変換デフォーマは2点以上のキーが必要: ", d.id.clone()));
+          }
+          let mut ki = 1;
+          while ki < d.transform_keys.len() {
+            if get_transform_key(&d.transform_keys, ki).param <= get_transform_key(&d.transform_keys, ki - 1).param {
+              return Err(cat("変換デフォーマのキー点が昇順でない: ", d.id.clone()));
+            }
+            ki = ki + 1;
+          }
+        } else {
+          if d.kind == "warp" {
+            if !d.has_warp || d.warp_grid.x_min >= d.warp_grid.x_max || d.warp_grid.y_min >= d.warp_grid.y_max {
+              return Err(cat("ワープデフォーマの格子範囲が不正: ", d.id.clone()));
+            }
+            if d.warp_grid.keys.len() < 2 {
+              return Err(cat("ワープデフォーマは2点以上のキーが必要: ", d.id.clone()));
+            }
+            let mut ki = 1;
+            while ki < d.warp_grid.keys.len() {
+              if get_warp_key(&d.warp_grid.keys, ki).param <= get_warp_key(&d.warp_grid.keys, ki - 1).param {
+                return Err(cat("ワープデフォーマのキー点が昇順でない: ", d.id.clone()));
+              }
+              ki = ki + 1;
+            }
+          } else {
+            return Err(cat("未対応のデフォーマ種別: ", d.id.clone()));
+          }
+        }
         if find_param(&s, d.param_id.clone()) < 0 {
           return Err(cat("デフォーマが未知のパラメータを参照: ", d.id.clone()));
         }
@@ -1163,10 +1267,15 @@ fn validate_spec_for_eval(s: &RSpec) -> Result<Int, String>
     }
     i = i + 1;
   }
+  let mut seen_parts = List.new();
   i = 0;
   while i < s.parts.len() {
     match s.parts.get(i) {
       Some(pt) => {
+        if pt.id == "" || contains_str(&seen_parts, pt.id.clone()) {
+          return Err(cat("パーツ ID が空または重複: ", pt.id.clone()));
+        }
+        seen_parts.push(pt.id.clone());
         if !is_finite_f(pt.opacity) || pt.opacity < 0.0 || pt.opacity > 1.0 {
           return Err(cat("パーツの opacity が範囲外: ", pt.id.clone()));
         }

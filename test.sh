@@ -312,4 +312,53 @@ if echo "$ref_v1" | grep -q '"commands"'; then
 fi
 echo "ok: reference rejects v1 spec"
 
+# 9f. 構造不正の仕様（ダイジェスト再署名済み）を参照実装が commands なしで拒否すること
+expect_ref_invalid() {
+  label=$1
+  reason_pat=$2
+  shift 2
+  sed "$@" "$tmp/sample1.json" > "$tmp/ref_${label}_raw.json"
+  if cmp -s "$tmp/sample1.json" "$tmp/ref_${label}_raw.json"; then
+    echo "NG: $label の sed が仕様を変更していない"
+    exit 1
+  fi
+  resign_spec "$tmp/ref_${label}_raw.json" "$tmp/ref_${label}.json"
+  set +e
+  out_ri=$("$reference" "$tmp/ref_${label}.json")
+  code_ri=$?
+  set -e
+  if [ "$code_ri" -eq 0 ]; then
+    echo "NG: $label を参照実装が終了コード 0 で受理した"
+    echo "$out_ri"
+    exit 1
+  fi
+  echo "$out_ri" | grep -q '"ok":false'
+  echo "$out_ri" | grep -q '"error":"InvalidSpec"'
+  echo "$out_ri" | grep -q "$reason_pat"
+  if echo "$out_ri" | grep -q '"commands"'; then
+    echo "NG: $label で commands が出力されている"
+    echo "$out_ri"
+    exit 1
+  fi
+  echo "ok: reference rejects invalid spec ($label)"
+}
+
+expect_ref_invalid unknown_kind "未対応のデフォーマ種別" 's/"kind":"transform"/"kind":"rotate"/'
+expect_ref_invalid warp_grid_null "ワープデフォーマの格子範囲が不正" 's/"warp_grid":{"keys":.*"y_min":-40.0}/"warp_grid":null/'
+expect_ref_invalid warp_grid_range "ワープデフォーマの格子範囲が不正" 's/"x_min":-80.0/"x_min":80.0/'
+expect_ref_invalid tri_out_of_range "三角形の頂点インデックスが範囲外" 's/"triangles":\[\[0,1,2\]/"triangles":[[0,1,99]/'
+expect_ref_invalid tri_dup_index "三角形の頂点インデックスが重複" 's/"triangles":\[\[0,1,2\]/"triangles":[[0,1,1]/'
+expect_ref_invalid tri_degenerate "辺長0の退化三角形" 's/"vertices":\[\[-100.0,-100.0\],\[100.0,-100.0\],\[-100.0,100.0\]/"vertices":[[-100.0,-100.0],[100.0,-100.0],[-100.0,-100.0]/'
+expect_ref_invalid asset_id_dup "素材 ID が空または重複" 's/"id":"hair_front"/"id":"face_base"/'
+expect_ref_invalid param_id_dup "パラメータ ID が空または重複" 's/"id":"hair_sway"/"id":"head_yaw"/'
+expect_ref_invalid mesh_id_dup "メッシュ ID が空または重複" 's/"id":"mesh_hair"/"id":"mesh_face"/'
+expect_ref_invalid deformer_id_dup "デフォーマ ID が空または重複" 's/"id":"def_hair_warp"/"id":"def_head"/'
+expect_ref_invalid part_id_dup "パーツ ID が空または重複" 's/"id":"part_hair"/"id":"part_face"/'
+expect_ref_invalid part_id_empty "パーツ ID が空または重複" 's/"id":"part_hair"/"id":""/'
+expect_ref_invalid transform_keys_zero "変換デフォーマは2点以上のキーが必要" 's/"transform_keys":\[{"dz":0.0,"param":-30.0[^]]*\]/"transform_keys":[]/'
+expect_ref_invalid transform_keys_one "変換デフォーマは2点以上のキーが必要" -e 's/{"dz":0.0,"param":0.0,"rot_deg":0.0,"sx":1.0,"sy":1.0,"tx":0.0,"ty":0.0},//' -e 's/,{"dz":0.0,"param":30.0,"rot_deg":8.0[^}]*}//'
+expect_ref_invalid transform_keys_desc "変換デフォーマのキー点が昇順でない" 's/"param":-30.0,"rot_deg":-8.0/"param":5.0,"rot_deg":-8.0/'
+expect_ref_invalid warp_keys_one "ワープデフォーマは2点以上のキーが必要" -e 's/,{"offsets":\[\[0.0,0.0\],\[0.0,0.0\],\[0.0,0.0\],\[0.0,0.0\]\],"param":0.0}//' -e 's/,{"offsets":\[\[12.0,0.0\],\[12.0,0.0\],\[0.0,0.0\],\[0.0,0.0\]\],"param":1.0}//'
+expect_ref_invalid warp_keys_desc "ワープデフォーマのキー点が昇順でない" 's/\],"param":-1.0}/],"param":2.0}/'
+
 echo "全テスト合格"
