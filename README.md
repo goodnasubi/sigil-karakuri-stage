@@ -52,7 +52,7 @@ Sigil 製の基盤です。
 | 段1 | 仕様チェッカ（描画なし。欠落・矛盾・破綻条件の検出と機械可読な仕様一覧） | **完了** |
 | 段2 | ブラウザバックエンドで1キャラクターを動かす（MVP の核） | 進行中（2-1 仕様 v2・参照実装、2-2 PSD 取り込み、2-3 ブラウザバックエンド境界、2-4 適合試験、2-5 WebGL2 最小レンダラと動作プレビュー（合成素材）完了。[ADR 0002](docs/decisions/0002-karakuri-stage2-browser-backend.md)） |
 | 段3 | 物理の揺れ、表情・モーション、口パク、顔追従入力 | 進行中（3-0 ADR、3-1 物理の積分（仕様追補・チェッカ静的検査・参照実装・ブラウザバックエンド・適合試験）実装済み。3-2 表情・モーション（`karakuri-spec` v3・チェッカ静的検査・参照実装・再生モジュール・適合試験）実装済み。3-3 口パク・顔追従の入力写像（入力適用層・参照実装 `--input-trace`・チェッカ静的検査・適合・静的プライバシー試験）実装済み。3-4 動作プレビューへの統合（物理・モーション・表情・マウス入力・口パクの駆動、実時間とステップ刻みの対応、プレビュー全体の静的プライバシー試験）実装済み。段 3 の完了条件への対応は [docs/stage3-completion.md](docs/stage3-completion.md)。カメラ・音声の入力源アダプタ（3-5 以降・別 ADR）は未着手。[ADR 0003](docs/decisions/0003-karakuri-stage3-physics-motion-lipsync-tracking.md)） |
-| 段4 | Atelier での仕様・検査結果表示、forge-attest による出所証明 | 進行中（4-0 ADR・4-1 契約化と束形式は済み。4-2 束の書き出し・検証 CLI を実装。[ADR 0004](docs/decisions/0004-karakuri-stage4-atelier-forge-attest.md)。4-3 以降は未着手） |
+| 段4 | Atelier での仕様・検査結果表示、forge-attest による出所証明 | 進行中（4-0 ADR・4-1 契約化と束形式は済み。4-2 束の書き出し・検証 CLI は済み。4-3 は CI 雛形・模擬証明試験まで（実署名は forge-attest 側の `artifact_kind` 追補待ち）。[ADR 0004](docs/decisions/0004-karakuri-stage4-atelier-forge-attest.md)。4-4 以降は未着手） |
 | 段5 | Kagami（ブラウザ）／ネイティブ実行への展開 | 未着手 |
 
 段の分割と完了条件は [ADR 0001](docs/decisions/0001-karakuri-motion-spec-and-validation.md) 決定 7 で確定しています。
