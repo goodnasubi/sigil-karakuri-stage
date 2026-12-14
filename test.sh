@@ -1,5 +1,5 @@
 #!/bin/sh
-# Karakuri 段1〜2-4 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込み・ブラウザバックエンド境界・適合試験のテスト。
+# Karakuri 段1〜2-5 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込み・ブラウザバックエンド境界・適合試験・WebGL2 レンダラとプレビューのテスト。
 # sigil が PATH にある前提（CI では版固定で build する）。
 set -eu
 cd "$(dirname "$0")"
@@ -373,5 +373,10 @@ echo "ok: browser backend (load / set_params / step / frame)"
 node browser/test_conformance.mjs "$tmp/sample1.json" "$checker" "$reference" "$tmp/tiebreak.json" "$tmp/stretch_violation.json" "$tmp/bad_digest.json"
 node browser/run_conformance.mjs "$tmp/sample1.json" --checker "$checker" --reference "$reference" --params '{"head_yaw":15,"hair_sway":0.5}' > /dev/null
 echo "ok: conformance (reference vs browser backend)"
+
+# 段2-5 WebGL2 最小レンダラとシジ（合成素材）プレビュー（偽 GL。実ブラウザでの表示は docs/preview.md の手順で別に確認する）
+node browser/test_renderer.mjs
+node browser/test_preview.mjs "$tmp/sample1.json" "$checker"
+echo "ok: webgl2 renderer and preview"
 
 echo "全テスト合格"

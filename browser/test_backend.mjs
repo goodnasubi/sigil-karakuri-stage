@@ -134,7 +134,7 @@ test('被試験モジュールは Node.js 固有 API に依存しない（静的
     assert.ok(!re.test(code), `禁止の記述: ${re}`);
   }
   assert.ok(!/^\s*import\s/m.test(code), 'import を持たない（外部依存なし）');
-  assert.deepEqual(Object.keys(backend).sort(), ['canonicalFloat', 'canonicalString', 'compareUtf8', 'createBackend', 'frame', 'load', 'set_params', 'sha256Bytes', 'sha256Hex', 'specDigest', 'step', 'utf8Encode']);
+  assert.deepEqual(Object.keys(backend).sort(), ['canonicalFloat', 'canonicalSpecJson', 'canonicalString', 'compareUtf8', 'createBackend', 'frame', 'load', 'set_params', 'sha256Bytes', 'sha256Hex', 'specDigest', 'step', 'utf8Encode']);
 });
 
 // ---- load: 正常系 -----------------------------------------------------------
