@@ -533,4 +533,8 @@ node browser/test_preview.mjs "$tmp/sample1.json" "$checker"
 node browser/test_preview_drive.mjs "$tmp/sample1.json" "$checker"
 echo "ok: webgl2 renderer and preview"
 
+# 段4-1 検査結果 karakuri-check-result v1 の契約（docs/spec-format.md §4.1）と連携束 karakuri-bundle v1 の文書固定（§6）への形式適合
+node browser/test_check_result_contract.mjs "$checker" "$tmp/sample1.json" "$tmp/stretch_violation.json" "$tmp/bad_digest.json" "$tmp/physics_chain.json" "$tmp/physics_saturating.json" "$tmp/tiebreak.json"
+echo "ok: check-result contract (karakuri-check-result v1) and bundle format"
+
 echo "全テスト合格"

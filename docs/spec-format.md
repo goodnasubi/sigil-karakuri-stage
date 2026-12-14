@@ -233,6 +233,33 @@ v1 の形式をそのまま継承する。
 - **静的・全域検査（デフォーマ・伸び率・重なり順・入力写像・適合宣言・固定刻み・UV・不透明度）**: 違反種別、対象 ID、違反したパラメータ値（または入力値）、実測値と上限を記録する。
 - **物理（バネ）の上限検査**: 対象 `physics_id`、固定入力列の識別子 `input_sequence_id`（`"step_max"` / `"step_min"` / `"impulse_max"` / `"oscillate_full"`）、初期状態 `{"position": 0.0, "velocity": 0.0}`、固定ステップ幅 `dt`、違反したステップ番号 `step`、そのステップの入力値と `(position, velocity, acceleration)`・上限を記録する。
 
+### 4.1 検査結果 `karakuri-check-result` v1 の契約（段 4-1。ADR 0004 決定 2）
+
+段 4 では、検査結果の形式を **変えずに** 「Atelier の表示と forge-attest の証明が読む契約」として固定する。出力は既存のチェッカのまま（書き換えない）。以下は、読み手が頼ってよい欄と意味の取り決めである。
+
+| 欄 | 型 | 意味 |
+|---|---|---|
+| `format` | `String` | 固定値 `"karakuri-check-result"` |
+| `version` | `Int` | 検査結果の版（現行 `1`） |
+| `verdict` | `String` | 全体の判定。閉集合 `"verified"` / `"counterexample"` / `"unverified"`（上の表） |
+| `verdict_ja` | `String` | `verdict` の日本語表示（`検証済み` / `反例あり` / `未検証`）。表示専用で、判定には `verdict` を使う |
+| `reason` | `String` | 判定の理由（人が読む文）。機械処理の分岐に使わない |
+| `has_unverified_scope` | `Bool` | 未検証の範囲があるか。`verdict` が `verified` でも `true`（有限サンプル点の検査と実行時検査の未実装のため） |
+| `unverified_scope` | `Array<String>` | 未検証の範囲の説明。`has_unverified_scope` が `true` のとき 1 件以上 |
+| `spec_digest` | `String` | 検査した仕様の `digest`（64 文字小文字 16 進）。入力が壊れてダイジェストを確定できないときだけ `""` |
+| `spec_name` | `String` | 仕様名。`verdict` が `verified`・`counterexample` のときだけ出力される（`unverified` の出力には欄が無い。読み手は欠落を許す） |
+| `counterexamples` | `Array<Object>` | 反例の一覧。`verdict` が `counterexample` のときだけ 1 件以上。各要素は `kind`（`String`）・`layer`（`"static"` / `"exhaustive"`）・`target_id`（`String`）・`detail`（`String`）を持ち、種別ごとの再現情報（§4「反例の再現形式」）の追加欄を持つ |
+| `layers` | `Object` | `static`・`exhaustive`・`runtime` の 3 層。各層は `verdict`（上と同じ閉集合）を持つ。`static`・`exhaustive` は `checks`（`id`・`verdict`・`reason` の配列）、`runtime` は `reason` を持つ |
+| `coverage` | `Object` または `null` | 検査したサンプル点の記録（パラメータ範囲・点数・乱数種・物理の入力列）。入力が壊れて検査できなかったときだけ `null` |
+
+- **欄の集合**: 上の 12 欄がトップレベルの全てである。現行の出力は、`verdict` が `verified`・`counterexample` のときは過不足なくこの 12 欄を、`unverified` のときは `spec_name` を除く 11 欄を出す。
+- **3 値の意味**: `verified` は「検査した範囲で反例が無い」であって、仕様が正しい・動きが良いことの保証ではない。`counterexample` は再現できる反例がある。`unverified` は入力破損・版不一致・ダイジェスト不一致・検査未完了で、仕様との結び付けが取れていないことがある。
+- **互換の規則（版の上げ方）**:
+  - 版上げが要る: 欄の削除、欄の型や意味の変更、`verdict`・`layer` の値の意味の変更、反例の種別 `kind` の意味の変更。
+  - 版上げが要らない（互換追加）: 欄の追加、反例の種別の追加、`layers[*].checks` の検査 ID の追加。
+- **読み手の取り決め**: 未知の欄は無視してよい。未知の反例種別 `kind` は拒否せず「未知」として表示する。未知の `format`・`version`、`verdict`（または層の `verdict`）が閉集合に無い値、必須欄の欠落は拒否する（失敗は閉じる）。`verdict_ja` と `reason` は表示専用とする。
+- **書き手（チェッカ）の取り決め**: 同じ仕様（同じダイジェスト）からは同じバイト列を出す（決定的）。
+
 ## 5. Sigil 参照実装（`sigil/karakuri/reference.sigil`）の出力形式
 
 段 3-1 追補: `--steps N [--sequence step_max|step_min|impulse_max|oscillate_full|ramp]`（既定 `step_max`）を付けると、`FrameDrawList` ではなく**積分記録**を出す。出力は `{"format":"karakuri-physics-trace","physics":[{"id":…,"steps":[{"acc","input","pos","step","vel"}…]}…],"saturations":[{"limit","physics_id","step"}…],"sequence":…,"spec_digest":…,"step_count":N,"version":1}`。入力列は 4 規定列と `ramp`（`u_min + (u_max - u_min) * ((step % 100) / 99)`）。`--steps` は `--params`・`--step-count`（値が 0 でも）と併用できず、`--steps`・`--sequence` の重複指定も不可、`--sequence` は `--steps` が必要・未知の列は使い方の誤りで終了コード 2。不正な物理（駆動先重複・入力==駆動先・変位の範囲外など）は `InvalidSpec`（2）、積分が非有限になったら `NonFiniteState`（1）で、積分記録は出さない。
@@ -281,3 +308,67 @@ Sigil 参照実装は、`karakuri-spec` v3 JSON と任意のパラメータ上�
 ここでの構造不正には、チェッカの静的検査と同じ次の項目を含む: assets / parameters / meshes / deformers / parts の ID の空・重複、デフォーマ種別が `transform` / `warp` 以外、`warp` で格子が無いか範囲が不正、transform / warp のキーが 2 点未満または非昇順、三角形の頂点インデックスの範囲外・重複・基準姿勢での辺長 0。
 
 `--step-count` は物理ステップを進めない。指定値をそのまま出力の `step_count` に写すだけで、評価するのは現在の有効パラメータ（既定値または上書き値）のみである。
+
+## 6. 連携束 `karakuri-bundle` v1 の形式（段 4-1。ADR 0004 決定 1）
+
+Atelier での表示と forge-attest による出所証明のために、仕様・検査結果・マニフェストを 1 つのディレクトリにまとめた **連携束** の形式を定める。この節は形式（欄・規則・上限）だけを固定する。束の書き出しと検証の CLI（段 4-2）、証明の付与・検証の接続（段 4-3）は本節の範囲外である。境界（`load` / `set_params` / `step` / `frame`）、`karakuri-spec` v3、`karakuri-check-result` v1 は変えない。
+
+### 6.1 束を成すファイル
+
+| ファイル | 中身 |
+|---|---|
+| `spec.json` | `karakuri-spec` v3 の仕様一覧（書き出し器の出力そのまま。バイト列を変えない） |
+| `check-result.json` | `karakuri-check-result` v1（チェッカの標準出力そのまま。バイト列を変えない） |
+| `bundle.json` | 束のマニフェスト（`format: "karakuri-bundle"`、`version: 1`） |
+
+束と同じディレクトリに置いてよい任意のファイルは `bundle.json.attest.json`（forge-attest の detached 証明。ADR 0004 決定 4）だけである。これは束の検証（§6.4）の対象外で、存在してもしなくても束の検証は変わらない（余剰ファイルとして拒否しない）。証明の検証は別の工程（段 4-3）が行う。これ以外のファイルは余剰として拒否する。
+
+### 6.2 マニフェスト `bundle.json`
+
+マニフェストは正規 JSON（§2 の規則: 空白・改行なし、キーを UTF-8 バイト辞書順、負のゼロの正規化。末尾に改行を付けない）で、次の欄を持つ。マニフェストに `digest` 欄は無い（`bundle.json` 自体の SHA-256 が、証明の対象になる）。
+
+| 欄 | 型 | 説明 |
+|---|---|---|
+| `format` | `String` | 固定値 `"karakuri-bundle"` |
+| `version` | `Int` | 現行 `1` |
+| `files` | `Array<Object>` | `spec.json`・`check-result.json` の 2 要素。`path`（束内の相対パス）・`role`（`"spec"` / `"check_result"`）・`sha256`（64 文字小文字 16 進）・`bytes`（`Int`）を持つ。`path` の昇順 |
+| `spec_digest` | `String` | 仕様の `digest` と同じ値 |
+| `spec_name` | `String` | 仕様名 |
+| `generator` | `Object` | `exporter`・`checker`（それぞれ `id`・`sha256`）、`reference_impl`（参照実装の識別子）、`spec_version`（`Int`。仕様の版。現行 `3`） |
+| `source` | `Object` | `repo`・`commit`（`String`）。ソースが無いときは両方とも `""` と明示する（`null` や欄の省略は不可）。空の束には証明を付けられない（ADR 0004 決定 4） |
+
+**マニフェストは、仕様の中身・検査結果の判定・素材のバイト列を複製しない。** 素材は仕様の `assets[].sha256` だけで連なり、束に素材のバイト列は入れない。
+
+### 6.3 入力サイズの上限
+
+読み手は、ファイルを読む前（または読みながら）に次の上限を確かめ、超えたら拒否する（`SizeLimitExceeded`）。上限は検証の入力にだけ適用し、既存の仕様・検査結果の形式は変えない。
+
+| ファイル | 上限（バイト） | 根拠 |
+|---|---|---|
+| `bundle.json` | 65536（64 KiB） | 固定の少数欄と 2 要素の `files` だけで、現行のサンプルでも数百バイトに収まる |
+| `check-result.json` | 1048576（1 MiB） | 現行のサンプルの出力は約 4 KB。反例が多い場合の余裕を見込む |
+| `spec.json` | 16777216（16 MiB） | 現行のサンプルは約 6 KB。メッシュ頂点の多い実仕様の余裕を見込む |
+
+上限を引き上げるときは、本節の値を改訂する（束の `version` は上げない。読み手は常に本節の値を使う）。
+
+### 6.4 束の検証（読み手が必ず確かめる結び付け）
+
+1. `files` の各ファイルの実測 SHA-256・バイト数がマニフェストと一致する。
+2. `spec.json` の `digest` が、§2 の規則で再計算した値と一致する。
+3. `check-result.json` の `spec_digest` ＝ `spec.json` の `digest` ＝ マニフェストの `spec_digest`。
+4. `format`・`version` が既知（未知の形式名・版、必須欄の欠落、§6.1 の例外以外の余剰ファイル、パスの `..` や絶対パスは拒否）。
+5. §6.3 の上限を超えない。
+
+どれか 1 つでも満たさなければ、束を表示せず拒否し、次の理由の語を出す。
+
+| 理由の語 | 条件 |
+|---|---|
+| `BundleDigestMismatch` | 結び付け 1 に違反（実測の SHA-256・バイト数がマニフェストと合わない） |
+| `SpecDigestMismatch` | 結び付け 2 に違反、または結び付け 3 の `spec_digest` が一致しない |
+| `UnknownFormat` | 未知の `format`・`version` |
+| `MissingField` | 必須欄の欠落、または型・形の不正 |
+| `ExtraFile` | §6.1 の例外以外の余剰ファイル |
+| `PathEscape` | `path` に `..` や絶対パスがある |
+| `SizeLimitExceeded` | §6.3 の上限を超える |
+
+書き出し側は、チェッカが `unverified`（仕様との結び付けが取れない結果）を返したときは束を作らない（段 4-2）。`verified`・`counterexample` の検査結果は束にできる。
