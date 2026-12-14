@@ -81,18 +81,16 @@ export function applyInputs(specDoc, inputs) {
   const targets = new Map();
   for (const m of mappings) {
     if (!supplied.has(m.input_name)) continue;
-    const prev = targets.get(m.target_param_id);
-    if (prev !== undefined && prev !== m.input_name) {
+    // 駆動先が重なる写像が同時に有効になる組は、入力名が同じでも拒否する（参照実装の --input-trace と同じ）
+    if (targets.has(m.target_param_id)) {
       violations.push({ input_name: m.input_name, kind: 'target_conflict', value_text: String(supplied.get(m.input_name)), mapping_id: m.id, target_param_id: m.target_param_id });
-    } else if (prev === undefined) {
+    } else {
       targets.set(m.target_param_id, m.input_name);
     }
   }
   if (violations.length > 0) return { ok: false, error: { type: 'InputError', kind: 'InputViolations', violations } };
-  const out = {};
-  for (const m of mappings) {
-    if (supplied.has(m.input_name)) out[m.target_param_id] = evalInputMapping(m, supplied.get(m.input_name));
-  }
+  // 通常オブジェクトへの代入は `__proto__` を own プロパティにしないので、fromEntries で own プロパティとして組み立てる
+  const out = Object.fromEntries(mappings.filter((m) => supplied.has(m.input_name)).map((m) => [m.target_param_id, evalInputMapping(m, supplied.get(m.input_name))]));
   return { ok: true, value: out };
 }
 
@@ -132,13 +130,12 @@ export function inputTrace(specDoc, series) {
   const steps = [...lens][0];
   const mappings = [];
   for (let n = 0; n < steps; n++) {
-    const frame = {};
-    for (const name of names) frame[name] = series[name][n];
+    const frame = Object.fromEntries(names.map((name) => [name, series[name][n]]));
     const r = applyInputs(specDoc, frame);
     if (!r.ok) return r;
   }
   for (const m of specDoc.spec.input_mappings) {
-    if (!(m.input_name in series)) continue;
+    if (!Object.hasOwn(series, m.input_name)) continue;
     mappings.push({ input_name: m.input_name, mapping_id: m.id, param_id: m.target_param_id, values: series[m.input_name].map((x) => evalInputMapping(m, x)) });
   }
   return { ok: true, value: { format: 'karakuri-input-trace', mappings, spec_digest: specDoc.digest, step_count: steps, version: 1 } };

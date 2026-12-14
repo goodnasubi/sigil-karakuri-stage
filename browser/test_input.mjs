@@ -2,7 +2,7 @@
 // 使い方: node browser/test_input.mjs <サンプル JSON> <チェッカ> <参照実装> <物理駆動先への入力写像の反例 JSON>
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -102,6 +102,50 @@ test('拒否: 同じ駆動先に複数の入力が写る組は部分適用せず
   assert.equal(applyInputs(SAMPLE, { pointer_x: 0.2 }).ok, true);
   assert.equal(applyInputs(SAMPLE, {}).ok, true);
   assert.deepEqual(applyInputs(SAMPLE, {}).value, {});
+});
+
+test('拒否: 同じ入力名・同じ駆動先の写像が 2 つある仕様も、後勝ちにせず target_conflict で拒否する（参照実装と同じ）', () => {
+  const doc = clone(SAMPLE);
+  const dup = clone(doc.spec.input_mappings.find((x) => x.input_name === 'pointer_x'));
+  dup.id = 'pointer_head_yaw_dup';
+  dup.keys = dup.keys.map((k) => ({ input: k.input, value: -k.value }));
+  doc.spec.input_mappings.push(dup);
+  doc.digest = backend.specDigest(doc);
+  const r = applyInputs(doc, { pointer_x: 0.5 });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.error.violations.map((v) => [v.kind, v.mapping_id, v.target_param_id]), [['target_conflict', 'pointer_head_yaw_dup', 'head_yaw']]);
+  assert.equal(applyInputs(doc, { mouth_open_level: 0.5 }).ok, true); // 重なる写像が同時に有効にならない組は受理する
+  assert.equal(inputTrace(doc, { pointer_x: [0.5] }).ok, false);
+  const dir = mkdtempSync(join(tmpdir(), 'karakuri-input-test-'));
+  const path = join(dir, 'dup.json');
+  writeFileSync(path, `{"digest":"${doc.digest}",${backend.canonicalSpecJson(doc).slice(1)}`);
+  assert.equal(referenceInputTrace(reference, path, { pointer_x: [0.5] }, dir).code, 1); // 参照実装も拒否する
+});
+
+test('入力名・駆動先が toString・__proto__ でも継承に左右されない（own プロパティだけを見る）', () => {
+  const doc = clone(SAMPLE);
+  doc.spec.input_mappings.push({ id: 'ts', input_name: 'toString', input_min: 0, input_max: 1, target_param_id: 'mouth_open', keys: [{ input: 0, value: 0 }, { input: 1, value: 1 }] });
+  doc.spec.input_mappings = doc.spec.input_mappings.filter((x) => x.input_name !== 'mouth_open_level');
+  // toString の入力が与えられていない列でも例外を投げない（in 演算子は継承の toString で真になっていた）
+  const t = inputTrace(doc, { pointer_x: [0, 0.5] });
+  assert.equal(t.ok, true);
+  assert.deepEqual(t.value.mappings.map((m) => m.input_name), ['pointer_x']);
+  assert.equal(inputTrace(doc, { toString: [0, 1] }).value.mappings[0].mapping_id, 'ts');
+  assert.deepEqual(applyInputs(doc, { toString: 1 }).value, { mouth_open: 1 });
+  // 未知の入力名 __proto__ は拒否をすり抜けない（own プロパティとして与える）
+  const own = Object.fromEntries([['__proto__', 0.5]]);
+  const r = applyInputs(SAMPLE, own);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.error.violations.map((v) => [v.input_name, v.kind]), [['__proto__', 'unknown']]);
+  assert.equal(inputTrace(SAMPLE, Object.fromEntries([['__proto__', [0.5]]])).ok, false);
+  assert.equal(JSON.stringify(applyInputs(SAMPLE, Object.fromEntries([['pointer_x', 0.5], ['__proto__', 1]])).ok), 'false');
+  // 駆動先 __proto__ の値は黙って消えず、own プロパティとして返る
+  const pd = clone(SAMPLE);
+  pd.spec.input_mappings = [{ id: 'pp', input_name: 'pointer_x', input_min: -1, input_max: 1, target_param_id: '__proto__', keys: [{ input: -1, value: 0 }, { input: 1, value: 1 }] }];
+  const v = applyInputs(pd, { pointer_x: 0 }).value;
+  assert.deepEqual(Object.keys(v), ['__proto__']);
+  assert.equal(Object.getOwnPropertyDescriptor(v, '__proto__').value, 0.5);
+  assert.equal(Object.getPrototypeOf(v), Object.prototype);
 });
 
 test('拒否ログは最大 1024 件で古い順に落とし、seq は通し番号のまま', () => {
