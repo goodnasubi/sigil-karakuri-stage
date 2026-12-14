@@ -543,4 +543,8 @@ echo "ok: check-result contract (karakuri-check-result v1) and bundle format"
 node browser/test_bundle.mjs "$tmp/bundle" "$exporter" "$checker" "$tmp/sample1.json" "$tmp/stretch_violation.json" "$tmp/bad_digest.json"
 echo "ok: bundle writer and verifier (karakuri-bundle v1)"
 
+# 段4-3 検証結果の扱い（ADR 0004 決定 5 の表。模擬の結果）と、PR ジョブに署名鍵が渡らないことの静的確認
+node browser/test_attest_policy.mjs "$tmp/bundle" "$exporter" "$checker" "$tmp/sample1.json"
+echo "ok: attest result handling (mock) and signing-key isolation"
+
 echo "全テスト合格"
