@@ -72,7 +72,7 @@ def encode_plane(plane, w, h, comp):
 
 
 def record(name, rect, channels, blend=b"norm", opacity=255, clip=0, flags=0,
-           mask=b"", blocks=()):
+           mask=b"", blocks=(), ranges=b""):
     left, top, right, bottom = rect
     out = struct.pack(">iiii", top, left, bottom, right)
     out += struct.pack(">H", len(channels))
@@ -81,7 +81,7 @@ def record(name, rect, channels, blend=b"norm", opacity=255, clip=0, flags=0,
     out += b"8BIM" + blend + bytes([opacity, clip, flags, 0])
     pascal = name.encode("ascii", "replace")[:255]
     extra = struct.pack(">I", len(mask)) + mask
-    extra += struct.pack(">I", 0)
+    extra += struct.pack(">I", len(ranges)) + ranges
     extra += pad4(bytes([len(pascal)]) + pascal)
     uni = name.encode("utf-16-be")
     extra += block(b"luni", struct.pack(">I", len(name)) + uni)
@@ -401,6 +401,22 @@ class Reject(Base):
                  [(b"lsct", struct.pack(">I", 3))], {})]
         items = [{"kind": "raster", "rec": list(r)} for r in recs]
         self.assertRejected(make_psd(items), [(None, P.CORRUPT)])
+
+    def test_blend_range_non_default(self):
+        dflt = bytes([0, 0, 255, 255, 0, 0, 255, 255])
+        bad = bytes([0, 0, 128, 255, 0, 0, 255, 255]) + dflt * 3
+        self.one(raster("br", 0, 0, 2, 2, ranges=bad), P.BLEND_RANGE)
+
+    def test_blend_range_default_ok(self):
+        dflt = bytes([0, 0, 255, 255, 0, 0, 255, 255]) * 4
+        reasons, files = P.import_psd(make_psd([raster("a", 0, 0, 2, 2, ranges=dflt)]))
+        self.assertEqual(reasons, [])
+
+    def test_corrupt_listed_with_structural(self):
+        bad = raster("c", 0, 0, 3, 3)
+        bad["rec"][2][0] = (0, struct.pack(">H", 0) + b"\x00\x00")
+        self.assertRejected(make_psd([raster("h", 0, 0, 2, 2, flags=2), bad]),
+                            [("h", P.HIDDEN), ("c", P.CORRUPT)])
 
     def test_corrupt_pixel_data(self):
         bad = raster("a", 0, 0, 3, 3)

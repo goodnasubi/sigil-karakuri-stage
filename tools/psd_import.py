@@ -49,6 +49,7 @@ EMPTY_GROUP = "empty_group"
 INVALID_NAME = "invalid_name"
 NO_LAYERS = "no_layers"
 CORRUPT = "corrupt"
+BLEND_RANGE = "blend_range"
 
 ADJUSTMENT_KEYS = {
     b"brit", b"levl", b"curv", b"expA", b"vibA", b"hue ", b"hue2", b"blnc",
@@ -138,6 +139,10 @@ def parse_header(data):
     return [], r, {"width": width, "height": height}
 
 
+# 合成元・合成先とも黒 0〜0、白 255〜255（チャンネルごと 8 バイト）
+DEFAULT_BLEND_RANGE = bytes([0, 0, 255, 255, 0, 0, 255, 255])
+
+
 def read_layer_records(r):
     """レイヤー記録（下から上の順）を読む。チャンネルデータは別に読む。"""
     r.take(r.u32())  # カラーモードデータ
@@ -187,7 +192,9 @@ def read_one_record(li):
     li.pos = ex.end
     mask_len = ex.u32()
     ex.take(mask_len)
-    ex.take(ex.u32())  # ブレンド範囲
+    blend_ranges = ex.take(ex.u32())  # ブレンド範囲（Blend If）
+    if len(blend_ranges) % 8 != 0:
+        raise PsdError("ブレンド範囲の長さが 8 の倍数でない")
     nlen = ex.u8()
     pascal = ex.take(nlen)
     ex.take((-(1 + nlen)) % 4)
@@ -231,6 +238,7 @@ def read_one_record(li):
         "clipping": clipping,
         "flags": flags,
         "mask_len": mask_len,
+        "blend_ranges": blend_ranges,
         "name": name,
         "blocks": blocks,
         "section": section,
@@ -277,6 +285,9 @@ def check_common(rec, path, is_group):
     blocks = rec["blocks"]
     if rec["flags"] & 0x02:
         rs.append(reason(path, HIDDEN, "非表示（visible == false）"))
+    br = rec["blend_ranges"]
+    if any(br[i:i + 8] != DEFAULT_BLEND_RANGE for i in range(0, len(br), 8)):
+        rs.append(reason(path, BLEND_RANGE, "非デフォルトのブレンド範囲（Blend If）"))
     if rec["clipping"] != 0:
         rs.append(reason(path, CLIPPING, "クリッピングマスク"))
     if rec["mask_len"] > 0 or any(cid in (-2, -3) for cid, _ in rec["channels"]):
@@ -490,6 +501,17 @@ def import_psd(data):
     assign_paths(top, None, flat)
     reasons = validate(flat)
     if reasons:
+        # 構造上の拒否後も、寸法が有効なラスターのピクセル破損を全件列挙する
+        for n in flat:
+            if n["kind"] != "layer":
+                continue
+            left, top_, right, bottom = n["rec"]["rect"]
+            if right - left <= 0 or bottom - top_ <= 0:
+                continue
+            try:
+                decode_rgba(n["rec"])
+            except PsdError as e:
+                reasons.append(reason(n["path"], CORRUPT, "ピクセルデータ破損: %s" % e))
         return reasons, {}
 
     files = {}
