@@ -45,8 +45,8 @@ try {
       return gl ? `${gl.getParameter(gl.VERSION)}` : 'none';
     });
     await page.screenshot({ path: join(outDir, 'preview-default.png') });
-    // 姿勢を変える（head_yaw と hair_sway の端点付近）
-    await page.evaluate(() => { window.__karakuri.model.setParams({ head_yaw: 20, hair_sway: 0.8 }); window.__karakuri.redraw(); });
+    // 姿勢を変える（head_yaw の端点付近。hair_sway は段 3-1 から物理の駆動先で set_params できない。プレビューへの物理の統合は段 3-4）
+    await page.evaluate(() => { window.__karakuri.model.setParams({ head_yaw: 20 }); window.__karakuri.redraw(); });
     await page.screenshot({ path: join(outDir, 'preview-pose.png') });
     // 不正値（NaN）を送る: 拒否されて直前の状態のまま
     await page.fill('#raw-value', 'NaN');

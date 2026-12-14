@@ -33,6 +33,14 @@ function test(name, fn) {
 // ---- 補助 -----------------------------------------------------------------
 
 const clone = (v) => structuredClone(v);
+// 段 3-1: サンプルは物理（phys_hair_sway: head_yaw → hair_sway）を持ち、駆動先 hair_sway は set_params で設定できない（ADR 0003 決定 1）。
+// 段 2 の set_params・frame の試験は、同じ仕様から physics を空にして再署名した版（SAMPLE_FREE）で行う。物理の試験は SAMPLE（段 3-1 の節）で行う。
+const SAMPLE_FREE = (() => {
+  const s = clone(SAMPLE);
+  s.spec.physics = [];
+  s.digest = specDigest(s);
+  return s;
+})();
 function sampleAssets(spec = SAMPLE) {
   // 書き出し器の素材ハッシュは "karakuri:sample:siji:<素材ID>:v1" の SHA-256（sigil/karakuri/sample_spec.sigil）
   const out = {};
@@ -45,7 +53,7 @@ function signed(mutate) {
   spec.digest = specDigest(spec);
   return spec;
 }
-function loaded(spec = SAMPLE, assets = sampleAssets(spec)) {
+function loaded(spec = SAMPLE_FREE, assets = sampleAssets(spec)) {
   const r = load(spec, assets);
   assert.ok(r.ok, JSON.stringify(r.error));
   return r.value;
@@ -140,7 +148,7 @@ test('被試験モジュールは Node.js 固有 API に依存しない（静的
 // ---- load: 正常系 -----------------------------------------------------------
 
 test('load: 書き出し器が生成したサンプル仕様を読み込め、ダイジェストが一致する', () => {
-  const h = loaded();
+  const h = loaded(SAMPLE);
   assert.equal(h.spec_digest, SAMPLE.digest);
   assert.equal(h.step_count, 0);
   assert.deepEqual(h.rejection_log, []);
@@ -715,11 +723,211 @@ test('frame: -0.0 は 0.0 に正規化して返す（正規 JSON と同じ）', 
   assert.ok(Object.is(c.draw_order, 0));
 });
 
+// ---- 段 3-1: 物理（ADR 0003 決定 1。step() の積分・飽和・物理記録・physics_driven 拒否） ----------------
+
+// 仕様書 §3.7 の式を、被試験モジュールとは別に書いた参照計算（独立した目）。swap=true は飽和の順序を入れ替えた誤実装（x を先に飽和させてから v）。
+function oracleTrace(p, inputs, { swap = false } = {}) {
+  const out = [];
+  const sats = [];
+  let x = 0;
+  let v = 0;
+  inputs.forEach((u, n) => {
+    const aRaw = ((0 - p.stiffness) * x - p.damping * v + p.input_gain * u) / p.mass;
+    const clamp = (val, lim, name) => {
+      if (val > lim) { sats.push({ step: n, limit: name }); return lim; }
+      if (val < -lim) { sats.push({ step: n, limit: name }); return -lim; }
+      return val;
+    };
+    const a = clamp(aRaw, p.max_acceleration, 'max_acceleration');
+    let nx;
+    let nv;
+    if (!swap) {
+      nv = clamp(v + p.dt * a, p.max_velocity, 'max_velocity');
+      nx = clamp(x + p.dt * nv, p.max_displacement, 'max_displacement');
+    } else {
+      const vr = v + p.dt * a;
+      nx = clamp(x + p.dt * vr, p.max_displacement, 'max_displacement');
+      nv = clamp(vr, p.max_velocity, 'max_velocity');
+    }
+    x = nx;
+    v = nv;
+    out.push({ pos: x, vel: v, acc: a });
+  });
+  return { out, sats };
+}
+const seqInput = (id, n) => (id === 'step_max' ? 30 : id === 'step_min' ? -30 : id === 'impulse_max' ? (n === 0 ? 30 : 0) : n % 2 === 0 ? 30 : -30);
+const driveBackend = (h, inputs) => inputs.map((u) => {
+  assert.ok(set_params(h, { head_yaw: u }).ok);
+  assert.ok(step(h, 0.016).ok);
+  const e = h.physics_state[0];
+  return { pos: e.position, vel: e.velocity, acc: e.acceleration };
+});
+
+test('physics: 積分は仕様書の式と一致する（規定の 4 種 × 長い列。a → v → x の順、同じ式・同じ演算順で完全一致）', () => {
+  const p = SAMPLE.spec.physics[0];
+  for (const id of ['step_max', 'step_min', 'impulse_max', 'oscillate_full']) {
+    const inputs = Array.from({ length: 600 }, (_, n) => seqInput(id, n));
+    const h = loaded(SAMPLE);
+    assert.deepEqual(driveBackend(h, inputs), oracleTrace(p, inputs).out, id);
+    assert.deepEqual(h.physics_log, [], `${id}: 検証済みの仕様は規定の入力列で飽和しない`);
+    assert.equal(h.step_count, 600);
+  }
+});
+
+test('physics: 駆動先 hair_sway は積分の変位 x になり、frame に現れる（物理を外した版で同じ値を設定した frame と一致）', () => {
+  const h = loaded(SAMPLE);
+  assert.ok(set_params(h, { head_yaw: 30 }).ok);
+  assert.ok(step(h, 0.016).ok);
+  const x = h.physics_state[0].position;
+  assert.equal(x, 0.003072); // 手計算: a = 0.4 * 30 = 12, v = 0.016 * 12 = 0.192, x = 0.016 * 0.192
+  assert.equal(h.physics_state[0].velocity, 0.192);
+  assert.equal(h.physics_state[0].acceleration, 12);
+  assert.equal(h.physics_state[0].input, 30);
+  const free = loaded();
+  assert.ok(set_params(free, { head_yaw: 30, hair_sway: x }).ok);
+  assert.ok(step(free, 0.016).ok);
+  assert.deepEqual(frame(h).value.commands, frame(free).value.commands);
+  assert.notDeepEqual(frame(h).value.commands, frame(loaded(SAMPLE)).value.commands);
+});
+
+test('physics: 初期状態は位置・速度・加速度とも 0.0、step 前の駆動先は宣言の default のまま', () => {
+  const h = loaded(SAMPLE);
+  assert.deepEqual(h.physics_state.map((e) => ({ ...e })), [{ physics_id: 'phys_hair_sway', input: 0, position: 0, velocity: 0, acceleration: 0 }]);
+  assert.deepEqual(frame(h).value.commands, frame(loaded()).value.commands);
+});
+
+test('physics: set_params は駆動先を拒否する（physics_driven）。部分適用せず、値の良し悪しに依らず、拒否ログに残る', () => {
+  const h = loaded(SAMPLE);
+  assert.ok(set_params(h, { head_yaw: 10 }).ok);
+  const before = JSON.stringify(frame(h).value);
+  const e = expectErr(set_params(h, { head_yaw: 20, hair_sway: 0.25 }), 'ParamError', 'ParamViolations');
+  assert.deepEqual(e.violations.map((v) => ({ ...v })), [{ param_id: 'hair_sway', kind: 'physics_driven', value: 0.25, value_text: '0.25', min: -1, max: 1 }]);
+  assert.equal(JSON.stringify(frame(h).value), before, '正常値（head_yaw）も含め部分適用されない');
+  for (const bad of [NaN, 99, '1', null]) {
+    const err = expectErr(set_params(h, { hair_sway: bad }), 'ParamError', 'ParamViolations');
+    assert.equal(err.violations[0].kind, 'physics_driven', String(bad));
+  }
+  assert.equal(h.rejection_log.length, 5);
+  assert.equal(h.rejection_log[0].violations[0].kind, 'physics_driven');
+  // 駆動先でない入力 head_yaw と、未知 ID・範囲外の既存の違反種別は変わらない
+  const mixed = expectErr(set_params(h, { head_yaw: 99, nope: 1, hair_sway: 0 }), 'ParamError', 'ParamViolations');
+  assert.deepEqual(mixed.violations.map((v) => `${v.param_id}:${v.kind}`).sort(), ['hair_sway:physics_driven', 'head_yaw:out_of_range', 'nope:unknown']);
+  // step の後も駆動先を設定できない（積分の値が正）
+  assert.ok(step(h, 0.016).ok);
+  expectErr(set_params(h, { hair_sway: 0 }), 'ParamError', 'ParamViolations');
+});
+
+test('physics: 飽和は a → v → x の順で行われ、物理記録（ステップ番号・physics_id・どの上限か）に残る', () => {
+  const tight = signed((s) => { Object.assign(s.physics[0], { max_acceleration: 5, max_velocity: 0.1, max_displacement: 0.05 }); });
+  const p = tight.spec.physics[0];
+  const inputs = Array.from({ length: 60 }, () => 30);
+  const h = loaded(tight);
+  const got = driveBackend(h, inputs);
+  const want = oracleTrace(p, inputs);
+  assert.deepEqual(got, want.out);
+  assert.ok(want.sats.length >= 3, '3 種の上限がいずれも飽和する試験になっている');
+  assert.deepEqual(new Set(want.sats.map((s) => s.limit)), new Set(['max_acceleration', 'max_velocity', 'max_displacement']));
+  assert.deepEqual(h.physics_log.map((e) => ({ step: e.step, physics_id: e.physics_id, limit: e.limit })), want.sats.map((s) => ({ ...s, physics_id: 'phys_hair_sway' })));
+  // 1 ステップ目: 加速度だけが飽和する（a_raw = 12 > 5。v_raw = 0.08、x_raw = 0.00128 は上限内）。2 ステップ目以降は速度も飽和し、変位は 30 ステップ前後で飽和する
+  assert.deepEqual({ ...h.physics_log[0] }, { seq: 1, step: 0, physics_id: 'phys_hair_sway', limit: 'max_acceleration', raw: 12, bound: 5 });
+  assert.deepEqual(h.physics_log.map((e) => e.seq), h.physics_log.map((_, i) => i + 1));
+  // 値は上限を超えない（刻みの途中の値を外へ出さない）
+  for (const e of got) assert.ok(Math.abs(e.acc) <= 5 && Math.abs(e.vel) <= 0.1 && Math.abs(e.pos) <= 0.05);
+  // 飽和の順序を入れ替えた誤実装は、この試験で別の値になる（試験が飽和順序に感度を持つ）
+  assert.notDeepEqual(oracleTrace(p, inputs, { swap: true }).out, want.out);
+});
+
+test('physics: 物理記録・物理の状態は読み取り専用の凍結配列（取得のたびに新しい配列）で、利用者が書き換えられない', () => {
+  const tight = signed((s) => { s.physics[0].max_acceleration = 5; });
+  const h = loaded(tight);
+  assert.ok(set_params(h, { head_yaw: 30 }).ok);
+  assert.ok(step(h, 0.016).ok);
+  const log = h.physics_log;
+  const st = h.physics_state;
+  assert.ok(Object.isFrozen(log) && Object.isFrozen(log[0]) && Object.isFrozen(st) && Object.isFrozen(st[0]));
+  assert.throws(() => log.push({}), TypeError);
+  assert.throws(() => { log[0].limit = 'x'; }, TypeError);
+  assert.throws(() => { st[0].position = 1; }, TypeError);
+  assert.throws(() => { h.physics_log = []; }, TypeError);
+  assert.throws(() => { h.physics_state = []; }, TypeError);
+  assert.notEqual(h.physics_log, log);
+  assert.equal(h.physics_log.length, 1);
+});
+
+test('physics: 物理記録は上限（1024 件）を超えると古いものから落とし、seq は単調増加する', () => {
+  const tight = signed((s) => { s.physics[0].max_acceleration = 0.001; });
+  const h = loaded(tight);
+  assert.ok(set_params(h, { head_yaw: 30 }).ok);
+  for (let i = 0; i < 1030; i++) assert.ok(step(h, 0.016).ok);
+  const log = h.physics_log;
+  assert.equal(log.length, 1024);
+  assert.equal(log[0].seq, log[1].seq - 1);
+  assert.equal(log[log.length - 1].seq, 1030);
+});
+
+test('physics: 生の値が非有限なら失敗を閉じ、状態・パラメータ値・物理記録・step_count のどれも変えない', () => {
+  const huge = signed((s) => { s.physics[0].input_gain = 1.7e308; s.physics[0].max_acceleration = 1e308; });
+  const h = loaded(huge);
+  assert.ok(set_params(h, { head_yaw: 1 }).ok);
+  assert.ok(step(h, 0.016).ok); // g * u = 1.7e308 は有限
+  assert.ok(set_params(h, { head_yaw: 30 }).ok); // g * u = 5.1e309 → Infinity（次の step で非有限になる入力）
+  const stateBefore = JSON.stringify(h.physics_state);
+  const frameBefore = JSON.stringify(frame(h).value);
+  const logBefore = JSON.stringify(h.physics_log); // 1 ステップ目は上限に当たって飽和している（記録あり）
+  assert.ok(logBefore.length > 2);
+  const e = expectErr(step(h, 0.016), 'StepError', 'NonFiniteState');
+  assert.equal(e.target, 'phys_hair_sway');
+  assert.equal(h.step_count, 1);
+  assert.equal(JSON.stringify(h.physics_state), stateBefore);
+  assert.equal(JSON.stringify(h.physics_log), logBefore);
+  assert.equal(JSON.stringify(frame(h).value), frameBefore);
+  // 入力を戻せば、同じハンドルで続けられる
+  assert.ok(set_params(h, { head_yaw: 0 }).ok);
+  assert.ok(step(h, 0.016).ok);
+  assert.equal(h.step_count, 2);
+});
+
+test('physics: step の戻り値の型は変わらない（成功は { ok: true, value: undefined }、dt 不一致は InvalidDeltaTime のまま）', () => {
+  const h = loaded(SAMPLE);
+  const r = step(h, 0.016);
+  assert.deepEqual(r, { ok: true, value: undefined });
+  expectErr(step(h, 0.017), 'StepError', 'InvalidDeltaTime');
+  assert.equal(h.step_count, 1);
+  assert.deepEqual(h.physics_state.map((e) => e.position).length, 1);
+});
+
+test('physics: 決定的（同じ入力列で 2 回続けて完全一致）', () => {
+  const run = () => {
+    const h = loaded(SAMPLE);
+    driveBackend(h, Array.from({ length: 200 }, (_, n) => seqInput('oscillate_full', n)));
+    return JSON.stringify([h.physics_state, frame(h).value]);
+  };
+  assert.equal(run(), run());
+});
+
+test('physics: 駆動先の規則に反する仕様は load が拒否する（重複・入力と駆動先の同一・区間の部分集合でない）', () => {
+  const second = (s) => { s.physics.push({ ...clone(s.physics[0]), id: 'phys_other' }); };
+  expectLoad(load(signed(second), sampleAssets()), 'InvalidSpec');
+  expectLoad(load(signed((s) => { s.physics[0].input_param_id = 'hair_sway'; }), sampleAssets()), 'InvalidSpec');
+  expectLoad(load(signed((s) => { s.physics[0].max_displacement = 1.5; }), sampleAssets()), 'InvalidSpec');
+  // 非対称な宣言範囲 [-0.5, 2.0]（幅 2.5）: 幅の比較では収まるが、区間 [-1, 1] は部分集合でない。max_displacement 0.5 なら収まる
+  const asym = (md) => signed((s) => {
+    s.parameters.find((q) => q.id === 'hair_sway').min = -0.5;
+    s.parameters.find((q) => q.id === 'hair_sway').max = 2.0;
+    s.physics[0].max_displacement = md;
+  });
+  expectLoad(load(asym(1.0), sampleAssets()), 'InvalidSpec');
+  assert.ok(load(asym(0.5), sampleAssets()).ok);
+});
+
 // ---- Sigil 参照実装との一致（参照実装が渡されたとき。2-4 の自動比較ではなく、評価規則の共有の確認） -----------
 
 if (referencePath) {
   test('frame: Sigil 参照実装の出力と完全一致する（複数の姿勢・step_count）', () => {
     const dir = mkdtempSync(join(tmpdir(), 'karakuri-backend-'));
+    // 参照実装の frame は物理を進めないので、物理を外した版（SAMPLE_FREE）の仕様ファイルで比べる（駆動先 hair_sway も姿勢に含められる）
+    const freePath = join(dir, 'sample-free.json');
+    writeFileSync(freePath, `{"digest":"${SAMPLE_FREE.digest}",${backend.canonicalSpecJson(SAMPLE_FREE).slice(1)}`); // 参照実装は正規 JSON を要求する
     const poses = [
       {},
       { head_yaw: 17.3, hair_sway: -0.37 },
@@ -730,7 +938,7 @@ if (referencePath) {
     for (const [i, pose] of poses.entries()) {
       const paramsFile = join(dir, `pose${i}.json`);
       writeFileSync(paramsFile, JSON.stringify(pose));
-      const args = [samplePath, '--step-count', String(i), ...(i === 0 ? [] : ['--params', paramsFile])];
+      const args = [freePath, '--step-count', String(i), ...(i === 0 ? [] : ['--params', paramsFile])];
       const ref = JSON.parse(execFileSync(referencePath, args, { encoding: 'utf8' }));
       const h = loaded();
       if (i > 0) assert.ok(set_params(h, pose).ok);

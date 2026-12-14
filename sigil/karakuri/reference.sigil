@@ -24,6 +24,7 @@ use karakuri.types.empty_ints;
 use karakuri.types.is_finite_f;
 use karakuri.types.is_hex64;
 use karakuri.types.lerp;
+use karakuri.types.norm_zero;
 use karakuri.types.seg_t;
 use karakuri.types.sin_deg;
 use karakuri.types.str_lt;
@@ -112,6 +113,22 @@ struct RPhysicsDt {
   dt: Float,
 }
 
+struct RPhysics {
+  id: String,
+  model: String,
+  integrator: String,
+  dt: Float,
+  mass: Float,
+  stiffness: Float,
+  damping: Float,
+  input_param_id: String,
+  input_gain: Float,
+  target_param_id: String,
+  max_displacement: Float,
+  max_velocity: Float,
+  max_acceleration: Float,
+}
+
 struct RTolerancePair {
   abs: Float,
   rel: Float,
@@ -136,6 +153,7 @@ struct RSpec {
   parts: List<RPart>,
   step_dt: Float,
   physics_dts: List<RPhysicsDt>,
+  physics: List<RPhysics>,
   conformance: RConformance,
 }
 
@@ -863,6 +881,7 @@ fn parse_spec_v2(nodes: &List<JsonNode>, spec_idx: Int) -> Result<RSpec, String>
 
   // physics (dt 整合確認用)
   let mut physics_dts = List.new();
+  let mut physics_full = List.new();
   match as_array(&nodes, find_field(&nodes, spec_idx, "physics")) {
     Some(arr) => {
       let mut i = 0;
@@ -874,7 +893,19 @@ fn parse_spec_v2(nodes: &List<JsonNode>, spec_idx: Int) -> Result<RSpec, String>
             }
             let pid = req_str(&nodes, item, "id")?;
             let pdt = req_float(&nodes, item, "dt")?;
-            physics_dts.push(RPhysicsDt { id: pid, dt: pdt });
+            physics_dts.push(RPhysicsDt { id: pid.clone(), dt: pdt });
+            let pmodel = req_str(&nodes, item, "model")?;
+            let pinteg = req_str(&nodes, item, "integrator")?;
+            let pmass = req_float(&nodes, item, "mass")?;
+            let pstiff = req_float(&nodes, item, "stiffness")?;
+            let pdamp = req_float(&nodes, item, "damping")?;
+            let pipid = req_str(&nodes, item, "input_param_id")?;
+            let pigain = req_float(&nodes, item, "input_gain")?;
+            let ptpid = req_str(&nodes, item, "target_param_id")?;
+            let pmd = req_float(&nodes, item, "max_displacement")?;
+            let pmv = req_float(&nodes, item, "max_velocity")?;
+            let pma = req_float(&nodes, item, "max_acceleration")?;
+            physics_full.push(RPhysics { id: pid, model: pmodel, integrator: pinteg, dt: pdt, mass: pmass, stiffness: pstiff, damping: pdamp, input_param_id: pipid, input_gain: pigain, target_param_id: ptpid, max_displacement: pmd, max_velocity: pmv, max_acceleration: pma });
           }
           None => {}
         }
@@ -946,6 +977,7 @@ fn parse_spec_v2(nodes: &List<JsonNode>, spec_idx: Int) -> Result<RSpec, String>
     parts: parts,
     step_dt: step_dt,
     physics_dts: physics_dts,
+    physics: physics_full,
     conformance: conf,
   });
 }
@@ -1928,7 +1960,413 @@ fn evaluate_frame(s: &RSpec, digest: String, vals: &List<Float>, step_count: Int
   return error_output("SerializeError", "", "FrameDrawList の構築に失敗した", 2);
 }
 
-fn run_reference(nodes: &List<JsonNode>, root: Int, has_params: Bool, params_text: String, step_count: Int) -> RefOutput
+// --- 物理の積分（ADR 0003 決定 1。仕様書 §3.7 の「駆動先の規則と飽和」） ---
+// 1 ステップ（積分ステップ番号 n は 0 始まり）の中で、物理を宣言順に処理する。ただし入力 u は、そのステップの開始時点の
+// パラメータ値の写し（スナップショット）から読む（同じステップで先に処理した物理の駆動先は、次のステップで初めて入力に現れる）。
+//   a_raw = ((-k) * x - c * v + g * u) / m          a = clamp(a_raw, ±max_acceleration)
+//   v_raw = v + dt * a                              v = clamp(v_raw, ±max_velocity)
+//   x_raw = x + dt * v                              x = clamp(x_raw, ±max_displacement)
+// 飽和は a → v → x の順。|raw| が上限を厳密に超えたとき、そのステップ番号・physics_id・どの上限かを記録する。
+// 生の値（a_raw・v_raw・x_raw）が非有限なら、飽和させずに失敗を閉じる。
+
+struct RPhysRec {
+  phys_idx: Int,
+  step: Int,
+  input: Float,
+  acc: Float,
+  vel: Float,
+  pos: Float,
+}
+
+struct RPhysSat {
+  phys_idx: Int,
+  step: Int,
+  limit: String,
+}
+
+fn physics_seq_input(seq_id: String, step: Int, u_min: Float, u_max: Float) -> Float
+  intent "固定入力列の識別子とステップ番号から決定的な入力値を返す（checker.sigil と同じ 4 種に、固定のランプ ramp を加える）"
+  requires none
+  ensures none
+  effects none
+{
+  if seq_id == "step_max" {
+    return u_max;
+  }
+  if seq_id == "step_min" {
+    return u_min;
+  }
+  if seq_id == "impulse_max" {
+    if step == 0 {
+      return u_max;
+    }
+    // 静止値: 0 を入力パラメータの宣言範囲 [u_min, u_max] に収めた値（範囲が 0 を含まなくても set_params が受理する値）
+    if 0.0 < u_min {
+      return u_min;
+    }
+    if 0.0 > u_max {
+      return u_max;
+    }
+    return 0.0;
+  }
+  if seq_id == "ramp" {
+    // 周期 100 ステップののこぎり波（u_min から u_max まで 99 等分）。長さに依らず同じ値列になる
+    let k = step % 100;
+    let frac = to_float(k) / 99.0;
+    return u_min + (u_max - u_min) * frac;
+  }
+  // oscillate_full
+  if (step % 2) == 0 {
+    return u_max;
+  }
+  return u_min;
+}
+
+fn is_known_sequence(seq_id: String) -> Bool
+  intent "入力列の識別子が規定の 5 種のいずれかか判定する"
+  requires none
+  ensures none
+  effects none
+{
+  return seq_id == "step_max" || seq_id == "step_min" || seq_id == "impulse_max" || seq_id == "oscillate_full" || seq_id == "ramp";
+}
+
+fn is_driven_param(s: &RSpec, param_id: String) -> Bool
+  intent "いずれかの物理の駆動先になっているパラメータか判定する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.physics.len() {
+    match s.physics.get(i) {
+      Some(ph) => {
+        if ph.target_param_id == param_id {
+          return true;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn get_f(xs: &List<Float>, i: Int) -> Float
+  intent "Float の列から i 番目の値を返す（範囲外は 0.0）"
+  requires none
+  ensures none
+  effects none
+{
+  match xs.get(i) {
+    Some(v) => {
+      return v;
+    }
+    None => {}
+  }
+  return 0.0;
+}
+
+fn validate_physics_for_trace(s: &RSpec) -> Result<Int, String>
+  intent "物理の積分に必要な契約（係数・上限・参照・駆動先の規則）を検証する。違反は失敗を閉じる"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < s.physics.len() {
+    match s.physics.get(i) {
+      Some(ph) => {
+        if ph.model != "damped_spring" || ph.integrator != "semi_implicit_euler" {
+          return Err(cat("物理の model / integrator が未対応: ", ph.id.clone()));
+        }
+        if !is_finite_f(ph.mass) || !is_finite_f(ph.stiffness) || !is_finite_f(ph.damping) || !is_finite_f(ph.input_gain) {
+          return Err(cat("物理の係数が非有限: ", ph.id.clone()));
+        }
+        if !(ph.mass > 0.0) || !(ph.stiffness > 0.0) || !(ph.damping > 0.0) {
+          return Err(cat("物理の mass / stiffness / damping は正である必要がある: ", ph.id.clone()));
+        }
+        if !is_finite_f(ph.max_displacement) || !is_finite_f(ph.max_velocity) || !is_finite_f(ph.max_acceleration) || !(ph.max_displacement > 0.0) || !(ph.max_velocity > 0.0) || !(ph.max_acceleration > 0.0) {
+          return Err(cat("物理の max_* は有限かつ正である必要がある: ", ph.id.clone()));
+        }
+        let ii = find_param(&s, ph.input_param_id.clone());
+        let ti = find_param(&s, ph.target_param_id.clone());
+        if ii < 0 || ti < 0 {
+          return Err(cat("物理が未知のパラメータを参照: ", ph.id.clone()));
+        }
+        if ph.input_param_id == ph.target_param_id {
+          return Err(cat("物理の input_param_id と target_param_id が同じパラメータ: ", ph.id.clone()));
+        }
+        let mut j = 0;
+        while j < i {
+          match s.physics.get(j) {
+            Some(pj) => {
+              if pj.target_param_id == ph.target_param_id {
+                return Err(cat("駆動先パラメータが複数の物理で重複している: ", ph.id.clone()));
+              }
+            }
+            None => {}
+          }
+          j = j + 1;
+        }
+        match s.parameters.get(ti) {
+          Some(tp) => {
+            if (0.0 - ph.max_displacement) < tp.min || ph.max_displacement > tp.max {
+              return Err(cat("区間 [-max_displacement, max_displacement] が駆動先の宣言範囲の部分集合でない: ", ph.id.clone()));
+            }
+          }
+          None => {}
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return Ok(0);
+}
+
+fn build_physics_trace_json(s: &RSpec, digest: String, steps: Int, seq_id: String, recs: &List<RPhysRec>, sats: &List<RPhysSat>) -> Result<String, String>
+  intent "物理の積分記録を決定的な正規 JSON（キー UTF-8 バイト辞書順）にする"
+  requires none
+  ensures none
+  effects none
+{
+  let mut b = List.new();
+  let mut phys_arr = empty_ints();
+  let mut pi = 0;
+  while pi < s.physics.len() {
+    match s.physics.get(pi) {
+      Some(ph) => {
+        let mut step_arr = empty_ints();
+        let mut ri = 0;
+        while ri < recs.len() {
+          match recs.get(ri) {
+            Some(r) => {
+              if r.phys_idx == pi {
+                let mut sf = empty_fields();
+                sf.push(JsonField.new("acc", b_float(&mut b, r.acc)));
+                sf.push(JsonField.new("input", b_float(&mut b, r.input)));
+                sf.push(JsonField.new("pos", b_float(&mut b, r.pos)));
+                sf.push(JsonField.new("step", b_int(&mut b, r.step)));
+                sf.push(JsonField.new("vel", b_float(&mut b, r.vel)));
+                step_arr.push(b_obj(&mut b, sf));
+              }
+            }
+            None => {}
+          }
+          ri = ri + 1;
+        }
+        let mut pf = empty_fields();
+        pf.push(JsonField.new("id", b_str(&mut b, ph.id.clone())));
+        pf.push(JsonField.new("steps", b_arr(&mut b, step_arr)));
+        phys_arr.push(b_obj(&mut b, pf));
+      }
+      None => {}
+    }
+    pi = pi + 1;
+  }
+  let mut sat_arr = empty_ints();
+  let mut si = 0;
+  while si < sats.len() {
+    match sats.get(si) {
+      Some(sa) => {
+        let mut pid = "";
+        match s.physics.get(sa.phys_idx) {
+          Some(ph) => {
+            pid = ph.id.clone();
+          }
+          None => {}
+        }
+        let mut sf = empty_fields();
+        sf.push(JsonField.new("limit", b_str(&mut b, sa.limit.clone())));
+        sf.push(JsonField.new("physics_id", b_str(&mut b, pid)));
+        sf.push(JsonField.new("step", b_int(&mut b, sa.step)));
+        sat_arr.push(b_obj(&mut b, sf));
+      }
+      None => {}
+    }
+    si = si + 1;
+  }
+  let mut root_f = empty_fields();
+  // キー辞書順: format < physics < saturations < sequence < spec_digest < step_count < version
+  root_f.push(JsonField.new("format", b_str(&mut b, "karakuri-physics-trace")));
+  root_f.push(JsonField.new("physics", b_arr(&mut b, phys_arr)));
+  root_f.push(JsonField.new("saturations", b_arr(&mut b, sat_arr)));
+  root_f.push(JsonField.new("sequence", b_str(&mut b, seq_id)));
+  root_f.push(JsonField.new("spec_digest", b_str(&mut b, digest)));
+  root_f.push(JsonField.new("step_count", b_int(&mut b, steps)));
+  root_f.push(JsonField.new("version", b_int(&mut b, 1)));
+  let root = b_obj(&mut b, root_f);
+  let val = JsonValue.new(b, root);
+  match json.stringify(&val) {
+    Ok(bytes) => {
+      return Ok(bytes.to_string_utf8().unwrap_or(""));
+    }
+    Err(_) => {
+      return Err("物理の積分記録 JSON のシリアライズに失敗した");
+    }
+  }
+  return Err("物理の積分記録 JSON のシリアライズに失敗した");
+}
+
+fn run_physics_trace(s: &RSpec, digest: String, steps: Int, seq_id: String) -> RefOutput
+  intent "固定入力列で steps ステップ積分し、ステップごとの変位・速度・加速度と飽和記録を出力する"
+  requires none
+  ensures none
+  effects none
+{
+  match validate_physics_for_trace(&s) {
+    Ok(_) => {}
+    Err(e) => {
+      return error_output("InvalidSpec", "", e, 2);
+    }
+  }
+  let np = s.physics.len();
+  let mut pos = List.new();
+  let mut vel = List.new();
+  let mut i = 0;
+  while i < np {
+    pos.push(0.0);
+    vel.push(0.0);
+    i = i + 1;
+  }
+  let mut vals = List.new();
+  i = 0;
+  while i < s.parameters.len() {
+    match s.parameters.get(i) {
+      Some(p) => {
+        vals.push(p.default_val);
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  let mut recs = List.new();
+  let mut sats = List.new();
+  let mut n = 0;
+  while n < steps {
+    // 入力のスナップショット（駆動先でないパラメータは固定入力列、駆動先のパラメータは開始時点の値）
+    let mut us = List.new();
+    i = 0;
+    while i < np {
+      match s.physics.get(i) {
+        Some(ph) => {
+          let ii = find_param(&s, ph.input_param_id.clone());
+          let mut u = 0.0;
+          if is_driven_param(&s, ph.input_param_id.clone()) {
+            u = get_f(&vals, ii);
+          } else {
+            match s.parameters.get(ii) {
+              Some(ip) => {
+                u = physics_seq_input(seq_id.clone(), n, ip.min, ip.max);
+              }
+              None => {}
+            }
+          }
+          us.push(u);
+        }
+        None => {}
+      }
+      i = i + 1;
+    }
+    let mut npos = List.new();
+    let mut nvel = List.new();
+    i = 0;
+    while i < np {
+      match s.physics.get(i) {
+        Some(ph) => {
+          let x0 = get_f(&pos, i);
+          let v0 = get_f(&vel, i);
+          let u = get_f(&us, i);
+          let a_raw = ((0.0 - ph.stiffness) * x0 - ph.damping * v0 + ph.input_gain * u) / ph.mass;
+          if !is_finite_f(a_raw) {
+            return error_output("NonFiniteState", ph.id.clone(), cat("物理の加速度が非有限（オーバーフロー/NaN）: ", ph.id.clone()), 1);
+          }
+          let mut a = a_raw;
+          if a_raw > ph.max_acceleration {
+            a = ph.max_acceleration;
+            sats.push(RPhysSat { phys_idx: i, step: n, limit: "max_acceleration" });
+          }
+          if a_raw < (0.0 - ph.max_acceleration) {
+            a = 0.0 - ph.max_acceleration;
+            sats.push(RPhysSat { phys_idx: i, step: n, limit: "max_acceleration" });
+          }
+          let v_raw = v0 + ph.dt * a;
+          if !is_finite_f(v_raw) {
+            return error_output("NonFiniteState", ph.id.clone(), cat("物理の速度が非有限（オーバーフロー/NaN）: ", ph.id.clone()), 1);
+          }
+          let mut v1 = v_raw;
+          if v_raw > ph.max_velocity {
+            v1 = ph.max_velocity;
+            sats.push(RPhysSat { phys_idx: i, step: n, limit: "max_velocity" });
+          }
+          if v_raw < (0.0 - ph.max_velocity) {
+            v1 = 0.0 - ph.max_velocity;
+            sats.push(RPhysSat { phys_idx: i, step: n, limit: "max_velocity" });
+          }
+          let x_raw = x0 + ph.dt * v1;
+          if !is_finite_f(x_raw) {
+            return error_output("NonFiniteState", ph.id.clone(), cat("物理の変位が非有限（オーバーフロー/NaN）: ", ph.id.clone()), 1);
+          }
+          let mut x1 = x_raw;
+          if x_raw > ph.max_displacement {
+            x1 = ph.max_displacement;
+            sats.push(RPhysSat { phys_idx: i, step: n, limit: "max_displacement" });
+          }
+          if x_raw < (0.0 - ph.max_displacement) {
+            x1 = 0.0 - ph.max_displacement;
+            sats.push(RPhysSat { phys_idx: i, step: n, limit: "max_displacement" });
+          }
+          recs.push(RPhysRec { phys_idx: i, step: n, input: u, acc: norm_zero(a), vel: norm_zero(v1), pos: norm_zero(x1) });
+          npos.push(x1);
+          nvel.push(v1);
+        }
+        None => {}
+      }
+      i = i + 1;
+    }
+    pos = npos;
+    vel = nvel;
+    // 駆動先パラメータの値を、そのステップの変位で更新する（次のステップの入力のスナップショットに現れる）
+    let mut nvals = List.new();
+    let mut j = 0;
+    while j < s.parameters.len() {
+      let mut cur = get_f(&vals, j);
+      match s.parameters.get(j) {
+        Some(pp) => {
+          let mut k = 0;
+          while k < np {
+            match s.physics.get(k) {
+              Some(pk) => {
+                if pk.target_param_id == pp.id {
+                  cur = get_f(&pos, k);
+                }
+              }
+              None => {}
+            }
+            k = k + 1;
+          }
+        }
+        None => {}
+      }
+      nvals.push(cur);
+      j = j + 1;
+    }
+    vals = nvals;
+    n = n + 1;
+  }
+  match build_physics_trace_json(&s, digest, steps, seq_id, &recs, &sats) {
+    Ok(text) => {
+      return RefOutput { json: text, code: 0 };
+    }
+    Err(e) => {
+      return error_output("SerializeError", "", e, 1);
+    }
+  }
+  return error_output("SerializeError", "", "物理の積分記録を出力できなかった", 1);
+}
+
+fn run_reference(nodes: &List<JsonNode>, root: Int, has_params: Bool, params_text: String, step_count: Int, trace_steps: Int, seq_id: String) -> RefOutput
   intent "パース済み karakuri-spec v2 JSON を検証し参照実装フレーム評価を実行する"
   requires none
   ensures none
@@ -1992,6 +2430,9 @@ fn run_reference(nodes: &List<JsonNode>, root: Int, has_params: Bool, params_tex
     Ok(spec) => {
       match validate_spec_for_eval(&spec) {
         Ok(_) => {
+          if trace_steps >= 0 {
+            return run_physics_trace(&spec, digest, trace_steps, seq_id);
+          }
           let mut vals = List.new();
           if has_params {
             match json.parse(&params_text.as_bytes()) {
@@ -2044,7 +2485,7 @@ pub fn main() -> Int
 {
   let args = env.args();
   if args.len() < 1 {
-    let out = error_output("UsageError", "", "使い方: reference <仕様一覧JSON> [--params <パラメータJSON>] [--step-count <非負整数>]", 2);
+    let out = error_output("UsageError", "", "使い方: reference <仕様一覧JSON> [--params <パラメータJSON>] [--step-count <非負整数>] | reference <仕様一覧JSON> --steps <正の整数> [--sequence step_max|step_min|impulse_max|oscillate_full|ramp]", 2);
     console.log(&out.json);
     process.exit(out.code);
     return out.code;
@@ -2059,6 +2500,10 @@ pub fn main() -> Int
   let mut has_params = false;
   let mut params_path = "";
   let mut step_count = 0;
+  let mut trace_steps = -1;
+  let mut seq_id = "";
+  let mut seen_step_count = false;
+  let mut seen_steps = false;
   let mut idx = 1;
   while idx < args.len() {
     let mut flag = "";
@@ -2085,6 +2530,7 @@ pub fn main() -> Int
       idx = idx + 2;
     } else {
       if flag == "--step-count" {
+        seen_step_count = true;
         if idx + 1 >= args.len() {
           let out = error_output("UsageError", "", "--step-count には非負整数が必要", 2);
           console.log(&out.json);
@@ -2111,12 +2557,96 @@ pub fn main() -> Int
         }
         idx = idx + 2;
       } else {
-        let out = error_output("UsageError", "", cat("未知の引数: ", flag), 2);
-        console.log(&out.json);
-        process.exit(out.code);
-        return out.code;
+        if flag == "--steps" {
+        if seen_steps {
+          let out = error_output("UsageError", "", "同じ引数を 2 回指定できない", 2);
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+        seen_steps = true;
+          if idx + 1 >= args.len() {
+            let out = error_output("UsageError", "", "--steps には正の整数が必要", 2);
+            console.log(&out.json);
+            process.exit(out.code);
+            return out.code;
+          }
+          let mut st_str = "";
+          match args.get(idx + 1) {
+            Some(v) => {
+              st_str = v.clone();
+            }
+            None => {}
+          }
+          match parse_nonneg_int(&st_str) {
+            Some(st) => {
+              if st < 1 {
+                let out = error_output("UsageError", "", "--steps は 1 以上の整数が必要", 2);
+                console.log(&out.json);
+                process.exit(out.code);
+                return out.code;
+              }
+              trace_steps = st;
+            }
+            None => {
+              let out = error_output("UsageError", "", cat("--steps が非負整数でない: ", st_str), 2);
+              console.log(&out.json);
+              process.exit(out.code);
+              return out.code;
+            }
+          }
+          idx = idx + 2;
+        } else {
+          if flag == "--sequence" {
+            if seq_id != "" {
+              let out = error_output("UsageError", "", "同じ引数を 2 回指定できない", 2);
+              console.log(&out.json);
+              process.exit(out.code);
+              return out.code;
+            }
+            if idx + 1 >= args.len() {
+              let out = error_output("UsageError", "", "--sequence には入力列の識別子が必要", 2);
+              console.log(&out.json);
+              process.exit(out.code);
+              return out.code;
+            }
+            match args.get(idx + 1) {
+              Some(v) => {
+                seq_id = v.clone();
+              }
+              None => {}
+            }
+            idx = idx + 2;
+          } else {
+            let out = error_output("UsageError", "", cat("未知の引数: ", flag), 2);
+            console.log(&out.json);
+            process.exit(out.code);
+            return out.code;
+          }
+        }
       }
     }
+  }
+  if seq_id != "" && trace_steps < 0 {
+    let out = error_output("UsageError", "", "--sequence は --steps と一緒に指定する", 2);
+    console.log(&out.json);
+    process.exit(out.code);
+    return out.code;
+  }
+  if trace_steps >= 0 && (has_params || seen_step_count) {
+    let out = error_output("UsageError", "", "--steps は --params・--step-count と同時に指定できない", 2);
+    console.log(&out.json);
+    process.exit(out.code);
+    return out.code;
+  }
+  if trace_steps >= 0 && seq_id == "" {
+    seq_id = "step_max";
+  }
+  if trace_steps >= 0 && !is_known_sequence(seq_id.clone()) {
+    let out = error_output("UsageError", "", cat("未知の入力列: ", seq_id), 2);
+    console.log(&out.json);
+    process.exit(out.code);
+    return out.code;
   }
 
   let mut params_text = "";
@@ -2139,7 +2669,7 @@ pub fn main() -> Int
       match json.parse(&text.as_bytes()) {
         Ok(value) => {
           let nodes = value.nodes();
-          let out = run_reference(&nodes, value.root(), has_params, params_text, step_count);
+          let out = run_reference(&nodes, value.root(), has_params, params_text, step_count, trace_steps, seq_id);
           console.log(&out.json);
           process.exit(out.code);
           return out.code;

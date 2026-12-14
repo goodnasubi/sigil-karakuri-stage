@@ -40,7 +40,7 @@ export async function createPreviewModel({ specDoc, assets, canvas, decode, back
       Object.assign(params, next);
       return r;
     },
-    /** 固定刻み（spec.step_dt）で n 回進める。物理は段 3 なので描画指示は変わらないが、境界の呼び出し列として通す。 */
+    /** 固定刻み（spec.step_dt）で n 回進める。物理は積分されるが（段 3-1）、プレビューの操作・表示への物理の統合は段 3-4。境界の呼び出し列として通す。 */
     step(n = 1) {
       for (let i = 0; i < n; i++) {
         const r = backend.step(handle, spec.step_dt);

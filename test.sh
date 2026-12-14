@@ -1,5 +1,5 @@
 #!/bin/sh
-# Karakuri 段1〜2-5 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込み・ブラウザバックエンド境界・適合試験・WebGL2 レンダラとプレビューのテスト。
+# Karakuri 段1〜3-1 仕様チェッカ・書き出し器・Sigil 参照実装・PSD 取り込み・ブラウザバックエンド境界・適合試験・WebGL2 レンダラとプレビューのテスト。
 # sigil が PATH にある前提（CI では版固定で build する）。
 set -eu
 cd "$(dirname "$0")"
@@ -91,6 +91,10 @@ expect_counterexample stretch_violation stretch_ratio stretch_ratio
 expect_counterexample order_violation order_invariants order_invariant
 expect_counterexample mapping_out_of_range input_mapping_range input_mapping_range
 expect_counterexample physics_limit_violation physics_limits physics_acceleration_limit
+expect_counterexample physics_target_duplicate physics_targets physics_target_duplicate
+expect_counterexample physics_target_is_input physics_targets physics_target_is_input
+expect_counterexample physics_displacement_range physics_targets physics_displacement_range
+expect_counterexample physics_displacement_asymmetric physics_targets physics_displacement_range
 
 # 5b. v2 新規検査の反例検出（conformance・step_dt・UV・opacity）
 expect_counterexample conformance_neg_tol conformance conformance
@@ -361,6 +365,36 @@ expect_ref_invalid transform_keys_desc "変換デフォーマのキー点が昇�
 expect_ref_invalid warp_keys_one "ワープデフォーマは2点以上のキーが必要" -e 's/,{"offsets":\[\[0.0,0.0\],\[0.0,0.0\],\[0.0,0.0\],\[0.0,0.0\]\],"param":0.0}//' -e 's/,{"offsets":\[\[12.0,0.0\],\[12.0,0.0\],\[0.0,0.0\],\[0.0,0.0\]\],"param":1.0}//'
 expect_ref_invalid warp_keys_desc "ワープデフォーマのキー点が昇順でない" 's/\],"param":-1.0}/],"param":2.0}/'
 
+# 段3-1 Sigil 参照実装の積分記録（--steps / --sequence）。決定的で、不正な指定・仕様は閉じて拒否する
+"$exporter" --variant physics_chain > "$tmp/physics_chain.json"
+"$exporter" --variant physics_saturating > "$tmp/physics_saturating.json"
+"$reference" "$tmp/sample1.json" --steps 60 > "$tmp/ref_phys1.json"
+"$reference" "$tmp/sample1.json" --steps 60 > "$tmp/ref_phys2.json"
+cmp -s "$tmp/ref_phys1.json" "$tmp/ref_phys2.json" || { echo "NG: 積分記録が決定的でない"; exit 1; }
+grep -q '"format":"karakuri-physics-trace"' "$tmp/ref_phys1.json"
+grep -q '"sequence":"step_max"' "$tmp/ref_phys1.json"
+grep -q '"step_count":60' "$tmp/ref_phys1.json"
+"$reference" "$tmp/sample1.json" --steps 20 --sequence ramp | grep -q '"sequence":"ramp"'
+"$reference" "$tmp/physics_saturating.json" --steps 20 | grep -q '"limit":"max_acceleration"'
+for bad in "--steps 0" "--steps x" "--steps 3 --sequence nope" "--sequence ramp" "--steps 3 --step-count 1" "--steps 3 --step-count 0" "--steps 3 --steps 4" "--steps 3 --sequence ramp --sequence step_min"; do
+  set +e
+  # shellcheck disable=SC2086
+  out=$("$reference" "$tmp/sample1.json" $bad)
+  code=$?
+  set -e
+  if [ "$code" -ne 2 ]; then echo "NG: 参照実装 $bad は終了コード 2 のはずが $code"; exit 1; fi
+  echo "$out" | grep -q '"error":"UsageError"'
+done
+for v in physics_target_duplicate physics_target_is_input physics_displacement_range; do
+  set +e
+  out=$("$reference" "$tmp/$v.json" --steps 3)
+  code=$?
+  set -e
+  if [ "$code" -ne 2 ]; then echo "NG: 参照実装 $v の --steps は終了コード 2 のはずが $code"; exit 1; fi
+  echo "$out" | grep -q '"error":"InvalidSpec"'
+done
+echo "ok: reference physics trace (--steps / --sequence)"
+
 # 段2-2 PSD 取り込みツール（Python 3 標準ライブラリのみ）
 python3 tools/test_psd_import.py
 
@@ -370,8 +404,8 @@ echo "ok: browser backend (load / set_params / step / frame)"
 
 # 段2-4 適合試験（参照実装とブラウザバックエンド frame() の自動比較。許容誤差は仕様の conformance 節だけから読む）
 # 前段ゲート用に、チェッカが verified 以外を返す仕様（反例 = stretch_violation、未検証 = digest 改ざん）も渡す
-node browser/test_conformance.mjs "$tmp/sample1.json" "$checker" "$reference" "$tmp/tiebreak.json" "$tmp/stretch_violation.json" "$tmp/bad_digest.json"
-node browser/run_conformance.mjs "$tmp/sample1.json" --checker "$checker" --reference "$reference" --params '{"head_yaw":15,"hair_sway":0.5}' > /dev/null
+node browser/test_conformance.mjs "$tmp/sample1.json" "$checker" "$reference" "$tmp/tiebreak.json" "$tmp/stretch_violation.json" "$tmp/bad_digest.json" "$tmp/physics_chain.json" "$tmp/physics_saturating.json"
+node browser/run_conformance.mjs "$tmp/sample1.json" --checker "$checker" --reference "$reference" --params '{"head_yaw":15}' > /dev/null
 echo "ok: conformance (reference vs browser backend)"
 
 # 段2-5 WebGL2 最小レンダラとシジ（合成素材）プレビュー（偽 GL。実ブラウザでの表示は docs/preview.md の手順で別に確認する）

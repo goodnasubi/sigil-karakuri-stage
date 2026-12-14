@@ -129,6 +129,25 @@ v1 の形式をそのまま継承する。
   - `target_param_id`: `String`（`parameters` に存在すること）
   - `max_displacement`, `max_velocity`, `max_acceleration`: `Float`（いずれも `> 0`）
 
+#### 積分の意味（段 3-1 追補。ADR 0003 決定 1）
+
+- **駆動先の排他**: 1 つのパラメータを `target_param_id` にできる物理は 1 つだけ（重複は反例 `physics_target_duplicate`）。`input_param_id == target_param_id` も不可（`physics_target_is_input`）。駆動先のパラメータは物理の変位 `x` そのもので、外部から `set_params` で設定できない（バックエンドは違反種別 `physics_driven` で拒否する）。
+- **入力の読み取り**: ステップ `n`（0 始まり）では、物理を仕様に宣言された順に処理するが、入力 `u` は**ステップ開始時点のパラメータ値の写し**から読む。物理 A の駆動先を物理 B の入力にした連鎖では、B は 1 ステップ前の A の変位を読む（宣言順に依らない）。
+- **式と飽和の順序**（半陰的オイラー）: `a_raw = ((0 - k) * x - c * v + g * u) / m`、`a = clamp(a_raw, ±max_acceleration)`、`v = clamp(v + dt * a, ±max_velocity)`、`x = clamp(x + dt * v, ±max_displacement)`。この順（加速度 → 速度 → 変位）と演算順は参照実装・ブラウザバックエンド・チェッカで同じ。
+- **飽和の記録**: 飽和前の値の絶対値が上限を**厳密に超える**ときだけ飽和とし、ステップ番号・物理 ID・上限の種別（`max_acceleration` / `max_velocity` / `max_displacement`）を記録する。
+- **非有限は閉じて失敗**: いずれかの値が `NaN`・`±Infinity` になったら、そのステップの状態は進めず（原子的）`NonFiniteState` で失敗する。
+- **初期値**: 初期状態は `x = 0`・`v = 0`。駆動先の最初のステップ前の値は宣言された `default`（`x` が 0 でない `default` を持つ駆動先は、最初のステップで `x` に置き換わる。現時点の制約）。
+- **チェッカの判定は飽和前の値**（レビュー注記 1）: 上限検査は飽和（クランプ）を入れずに積分した値が上限を超えるかを見る。実行部は同じ式・順序で飽和させ記録するので、チェッカが反例を出したステップで実行部も同じ上限を飽和させる（試験で固定）。
+- **変位の範囲の部分集合**（レビュー注記 2）: `[-max_displacement, +max_displacement]` が駆動先パラメータの `[min, max]` に収まらなければ反例 `physics_displacement_range`（非対称な範囲も区間で判定する）。ロードでも同じ規則で `InvalidSpec` とする。
+
+- **固定入力列の静止値**: `impulse_max` は最初のステップで入力パラメータの `max`、以降は**静止値**（`0` を入力パラメータの宣言範囲 `[min, max]` に収めた値。範囲が `0` を含むなら `0`）。範囲が `0` を含まない仕様でも、入力はつねに宣言範囲内で `set_params` に受理される。チェッカ・参照実装・適合ハーネスで同じ定義（列の定義で揃える方針。仕様に「範囲は 0 を含む」という新たな制約は足さない）。
+- **物理記録の定義（ADR 0003 決定 5・1 の範囲）**: ステップごとの物理の記録は、飽和の記録（`physics_log`）と、各物理の現在の状態（入力・位置・速度・加速度。`physics_state`）で構成する。`FrameDrawList` に速度・加速度が現れないので、決定 1 の物理出力（変位・速度・加速度）を適合で比べるには状態の読み出しが要る。`physics_state` は読み取り専用で、呼び出しの名前・型は増やさない。
+- **物理記録の上限**: `physics_log` は最大 1024 件で古い順に落とす。`seq` は落ちても通し番号のままなので、適合は `seq` から落ちた件数と飽和の総数を求め、保持している範囲を完全一致で比べ、総数も参照実装と照合する。
+
+#### 3-2 へ送る事項（レビュー注記 3。3-1 では修正せず注記・予告のみ）
+
+モーションの `keys` の最初のステップが 0 でない場合の扱い、ループ時の `step == duration_steps` の意味は、モーションを導入する 3-2 の v3 で決める。3-1 は物理の積分だけを扱う。
+
 #### 安定性条件（静的検査）
 
 半陰的オイラー法 $v_{n+1} = v_n + \Delta t \cdot a_n,\; x_{n+1} = x_n + \Delta t \cdot v_{n+1},\; a_n = (-k x_n - c v_n + g u_n)/m$ の線形安定性（$\omega_0^2 = k/m,\; \gamma = c/m$）:
@@ -176,10 +195,14 @@ v1 の形式をそのまま継承する。
 
 ### 反例の再現形式
 
+（段 3-1 追補: 物理の静的検査 `physics_targets` は反例種別 `physics_target_duplicate`・`physics_target_is_input`・`physics_displacement_range` を出す。）
+
 - **静的・全域検査（デフォーマ・伸び率・重なり順・入力写像・適合宣言・固定刻み・UV・不透明度）**: 違反種別、対象 ID、違反したパラメータ値（または入力値）、実測値と上限を記録する。
 - **物理（バネ）の上限検査**: 対象 `physics_id`、固定入力列の識別子 `input_sequence_id`（`"step_max"` / `"step_min"` / `"impulse_max"` / `"oscillate_full"`）、初期状態 `{"position": 0.0, "velocity": 0.0}`、固定ステップ幅 `dt`、違反したステップ番号 `step`、そのステップの入力値と `(position, velocity, acceleration)`・上限を記録する。
 
 ## 5. Sigil 参照実装（`sigil/karakuri/reference.sigil`）の出力形式
+
+段 3-1 追補: `--steps N [--sequence step_max|step_min|impulse_max|oscillate_full|ramp]`（既定 `step_max`）を付けると、`FrameDrawList` ではなく**積分記録**を出す。出力は `{"format":"karakuri-physics-trace","physics":[{"id":…,"steps":[{"acc","input","pos","step","vel"}…]}…],"saturations":[{"limit","physics_id","step"}…],"sequence":…,"spec_digest":…,"step_count":N,"version":1}`。入力列は 4 規定列と `ramp`（`u_min + (u_max - u_min) * ((step % 100) / 99)`）。`--steps` は `--params`・`--step-count`（値が 0 でも）と併用できず、`--steps`・`--sequence` の重複指定も不可、`--sequence` は `--steps` が必要・未知の列は使い方の誤りで終了コード 2。不正な物理（駆動先重複・入力==駆動先・変位の範囲外など）は `InvalidSpec`（2）、積分が非有限になったら `NonFiniteState`（1）で、積分記録は出さない。
 
 Sigil 参照実装は、`karakuri-spec` v2 JSON と任意のパラメータ上書き JSON（省略時は各パラメータの `default` 値）・`--step-count`（省略時は `0`）を受け取り、デフォーマ（変換・ワープ）を評価して `FrameDrawList` 相当を決定的な正規 JSON（キー UTF-8 バイト辞書順、compact、`-0.0` → `0.0`）として標準出力へ出力する。
 

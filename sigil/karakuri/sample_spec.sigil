@@ -192,7 +192,9 @@ fn build_spec_internal(variant: String) -> MotionSpec
     params.push(new_param("bad_param", "Float", 10.0, -10.0, 0.0, "deg"));
   }
   if variant == "physics_unstable" {
-    physics.push(new_physics("phys_unstable", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 20000.0, 2.0, "head_yaw", 0.1, "hair_sway", 10.0, 100.0, 1000.0));
+    // 1 つの欠陥だけを持たせるため、基準の物理（同じ駆動先 hair_sway）は外し、max_displacement は駆動先の宣言範囲内に収める
+    physics = List.new();
+    physics.push(new_physics("phys_unstable", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 20000.0, 2.0, "head_yaw", 0.1, "hair_sway", 1.0, 100.0, 1000.0));
   }
   if variant == "draw_order_dup" {
     parts.push(new_part("part_dup_order", "face_base", h_face.clone(), "mesh_face", "def_head", 10.0, 1.0));
@@ -223,6 +225,7 @@ fn build_spec_internal(variant: String) -> MotionSpec
     input_mappings.push(new_input_mapping("track_overflow", "camera_head_x_bad", -1.0, 1.0, "head_yaw", bad_keys));
   }
   if variant == "physics_limit_violation" {
+    physics = List.new();
     physics.push(new_physics("phys_too_tight", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.8, "hair_sway", 0.05, 0.2, 5.0));
   }
   if variant == "large_rot_deg" {
@@ -295,6 +298,7 @@ fn build_spec_internal(variant: String) -> MotionSpec
     big_keys.push(new_transform_key(30.0, 0.0, 0.0, 0.0, 2.2, 1.0, 0.0));
     deformers.push(new_transform_deformer("def_overstretch", "", "head_yaw", big_keys));
     parts.push(new_part("part_stretched", "face_base", h_face.clone(), "mesh_face", "def_overstretch", 50.0, 1.0));
+    physics = List.new();
     physics.push(new_physics("phys_overflow", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", Float.from_bits(0x7FE0000000000000), "hair_sway", 1.0, 4.0, 40.0));
   }
   if variant == "wide_range_stretch" {
@@ -364,7 +368,38 @@ fn build_spec_internal(variant: String) -> MotionSpec
     physics = List.new();
   }
   if variant == "physics_dt_mismatch" {
+    physics = List.new();
     physics.push(new_physics("phys_dt_mismatch", "damped_spring", "semi_implicit_euler", 0.032, 1.0, 40.0, 8.0, "head_yaw", 0.4, "hair_sway", 1.0, 4.0, 40.0));
+  }
+  if variant == "physics_target_duplicate" {
+    // 同じ駆動先 hair_sway を持つ物理が 2 つ（係数・上限は安定・範囲内）
+    physics.push(new_physics("phys_dup_target", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.2, "hair_sway", 1.0, 4.0, 40.0));
+  }
+  if variant == "physics_target_is_input" {
+    // 入力と駆動先が同じパラメータ（hair_sway）。駆動先の重複は起こさない
+    physics = List.new();
+    physics.push(new_physics("phys_self_driven", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "hair_sway", 0.2, "hair_sway", 1.0, 4.0, 40.0));
+  }
+  if variant == "physics_displacement_range" {
+    // max_displacement が駆動先の宣言範囲 [-1, 1] を超える
+    physics = List.new();
+    physics.push(new_physics("phys_wide_disp", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.4, "hair_sway", 1.5, 4.0, 40.0));
+  }
+  if variant == "physics_displacement_asymmetric" {
+    // 宣言範囲 [-0.5, 2.0]（幅 2.5）に対し max_displacement 1.0（区間の幅 2.0）。幅では収まるが区間 [-1.0, 1.0] は部分集合でない
+    params.push(new_param("asym_p", "Float", -0.5, 2.0, 0.0, "ratio"));
+    physics = List.new();
+    physics.push(new_physics("phys_asym", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.4, "asym_p", 1.0, 4.0, 40.0));
+  }
+  if variant == "physics_saturating" {
+    // 規定の入力列で上限（加速度 5.0・速度 0.2・変位 0.05）を超える物理（段 3-1 の飽和の適合試験用。チェッカは反例を返す）
+    physics = List.new();
+    physics.push(new_physics("phys_too_tight", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "head_yaw", 0.8, "hair_sway", 0.05, 0.2, 5.0));
+  }
+  if variant == "physics_chain" {
+    // 物理 A（head_yaw → hair_sway）の駆動先を、物理 B（hair_sway → tail_sway）が入力に使う連鎖。入力は各ステップ開始時点の値の写しから読む
+    params.push(new_param("tail_sway", "Float", -1.0, 1.0, 0.0, "ratio"));
+    physics.push(new_physics("phys_tail_sway", "damped_spring", "semi_implicit_euler", 0.016, 1.0, 40.0, 8.0, "hair_sway", 1.0, "tail_sway", 1.0, 4.0, 40.0));
   }
   if variant == "mesh_uv_mismatch" {
     let mut bad_verts = List.new();
@@ -437,7 +472,7 @@ pub fn build_broken_variant(variant: String) -> Option<MotionSpec>
   ensures none
   effects none
 {
-  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" || variant == "wide_range_stretch" || variant == "mapping_uncovered_range" || variant == "conformance_neg_tol" || variant == "conformance_bad_digest" || variant == "step_dt_non_positive" || variant == "physics_dt_mismatch" || variant == "mesh_uv_mismatch" || variant == "part_opacity_out_of_range" || variant == "part_opacity_negative" || variant == "draw_order_tiebreak" {
+  if variant == "valid" || variant == "broken_ref" || variant == "deformer_cycle" || variant == "param_range" || variant == "physics_unstable" || variant == "draw_order_dup" || variant == "asset_hash_mismatch" || variant == "stretch_violation" || variant == "order_violation" || variant == "mapping_out_of_range" || variant == "physics_limit_violation" || variant == "large_rot_deg" || variant == "tiny_scale_stretch" || variant == "deform_overflow" || variant == "empty_params_order_violation" || variant == "stretch_and_physics_overflow" || variant == "wide_range_stretch" || variant == "mapping_uncovered_range" || variant == "conformance_neg_tol" || variant == "conformance_bad_digest" || variant == "step_dt_non_positive" || variant == "physics_dt_mismatch" || variant == "mesh_uv_mismatch" || variant == "part_opacity_out_of_range" || variant == "part_opacity_negative" || variant == "draw_order_tiebreak" || variant == "physics_target_duplicate" || variant == "physics_target_is_input" || variant == "physics_displacement_range" || variant == "physics_displacement_asymmetric" || variant == "physics_saturating" || variant == "physics_chain" {
     return Some(build_spec_internal(variant));
   }
   return None;
