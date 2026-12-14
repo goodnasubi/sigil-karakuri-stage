@@ -375,3 +375,12 @@ Atelier での表示と forge-attest による出所証明のために、仕様�
 | `SizeLimitExceeded` | §6.3 の上限を超える |
 
 書き出し側は、チェッカが `unverified`（仕様との結び付けが取れない結果）を返したときは束を作らない（段 4-2）。`verified`・`counterexample` の検査結果は束にできる。
+
+### 6.5 書き出し CLI と検証 CLI（段 4-2）
+
+形式（§6.1〜§6.4）は変えず、次の 2 つの CLI が §6 を実装する。
+
+- **書き出し**（Sigil。`sigil/karakuri/bundle.sigil`）: `bundle <spec.json> <check-result.json> <出力ディレクトリ> --exporter-sha256 <hex64> --checker-sha256 <hex64> [--source-repo <repo> --source-commit <hex40>]`。`spec.json`・`check-result.json` は入力のバイト列をそのまま書き（変えない）、`bundle.json` を §6.2 の正規 JSON で決定的に書く。検査結果が `unverified`、検査結果の `spec_digest`・`spec_name` が仕様と一致しない、`--source-repo` と `--source-commit` の片方だけ、形式不正の引数のときは、何も書かず（出力ディレクトリも作らず）理由を標準エラーへ出して終了コード 2 で終わる。出力ディレクトリが既に存在して空でないときも、何も書かず（既存のファイルを変えず）終了コード 2 で拒否する（余剰ファイルの残る束を成功として申告しない。既存の束への上書きもしない）。空の既存ディレクトリへは書く。書き込みの途中で失敗した場合に一部のファイルが残ることは防げない（その場合も終了コード 2 で、検証が拒否する）。書き出し器・チェッカの SHA-256 は呼び出し側が渡す（`sha256sum` など）。
+- **検証**（Node。`browser/karakuri-bundle.mjs`、CLI は `node browser/verify_bundle.mjs <束のディレクトリ>`）: §6.4 の結び付け 1〜5 を確かめ、標準出力へ `{"ok":true}` または `{"ok":false,"reason":<理由の語>,"detail":<説明>}` を出す。終了コード 0=受理、1=拒否、2=使い方の誤り。ファイルは読み取りのみ。`bundle.json.attest.json` は存在してもしなくても検証の結果を変えない（中身を見ない）。拒否の順序は、余剰ファイル・非通常ファイル（`ExtraFile`・`PathEscape`）→サイズ上限→マニフェストの形式・版・欄（`generator.spec_version` が現行の仕様の版 `3` でないときは `UnknownFormat`）→`files` の `path`（`PathEscape`）と集合→実測の SHA-256・バイト数→検査結果の形式・版と `verdict`（`verified`・`counterexample` 以外、つまり `unverified` や未知の値は `UnknownFormat`。書き出し側の「`unverified` では束を作らない」を読み手側でも閉じる）→仕様の形式・版→仕様のダイジェスト再計算→`spec_digest` の三者一致→`spec_name`（`bundle.json`・`spec.json` の `spec.name`・`check-result.json` の三者一致。不一致は `SpecDigestMismatch`）。マニフェストが正規 JSON であること（空白・キー順）は検証で強制しない（証明は `bundle.json` のバイト列に付く）。
+
+拒否試験は `browser/test_bundle.mjs`（`test.sh` 経由で CI の `checker` ジョブが実行する）。

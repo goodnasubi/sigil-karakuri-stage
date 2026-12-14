@@ -12,11 +12,13 @@ sigil check --root sigil sigil/karakuri/sample_spec.sigil
 sigil check --root sigil sigil/karakuri/export.sigil
 sigil check --root sigil sigil/karakuri/checker.sigil
 sigil check --root sigil sigil/karakuri/reference.sigil
+sigil check --root sigil sigil/karakuri/bundle.sigil
 
 # 2. 書き出し器・チェッカ・参照実装をネイティブビルド
 sigil build --root sigil --raw-argv sigil/karakuri/export.sigil main -o "$tmp/export"
 sigil build --root sigil --raw-argv sigil/karakuri/checker.sigil main -o "$tmp/checker"
 sigil build --root sigil --raw-argv sigil/karakuri/reference.sigil main -o "$tmp/reference"
+sigil build --root sigil --raw-argv sigil/karakuri/bundle.sigil main -o "$tmp/bundle"
 exporter="$tmp/export"
 checker="$tmp/checker"
 reference="$tmp/reference"
@@ -536,5 +538,9 @@ echo "ok: webgl2 renderer and preview"
 # 段4-1 検査結果 karakuri-check-result v1 の契約（docs/spec-format.md §4.1）と連携束 karakuri-bundle v1 の文書固定（§6）への形式適合
 node browser/test_check_result_contract.mjs "$checker" "$tmp/sample1.json" "$tmp/stretch_violation.json" "$tmp/bad_digest.json" "$tmp/physics_chain.json" "$tmp/physics_saturating.json" "$tmp/tiebreak.json"
 echo "ok: check-result contract (karakuri-check-result v1) and bundle format"
+
+# 段4-2 連携束の書き出し CLI（Sigil）と束の検証（拒否試験: 理由の語との対応つき。docs/spec-format.md §6）
+node browser/test_bundle.mjs "$tmp/bundle" "$exporter" "$checker" "$tmp/sample1.json" "$tmp/stretch_violation.json" "$tmp/bad_digest.json"
+echo "ok: bundle writer and verifier (karakuri-bundle v1)"
 
 echo "全テスト合格"
