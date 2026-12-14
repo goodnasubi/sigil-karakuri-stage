@@ -54,6 +54,45 @@ try {
     info.rejections_after_nan = await page.locator('#rejections li').allInnerTexts();
     info.unverified_scope_text = await page.locator('#unverified-scope').innerText();
     await page.screenshot({ path: join(outDir, 'preview-nan-rejected.png') });
+    // 段 3-4: 動かす（表情・モーション・マウス入力・口パク・物理）。実時間の再生ではなく、ステップ数を決めて進めた状態を撮る（再現できる画像にするため）
+    const drive = async (name, fn) => {
+      await page.evaluate(fn);
+      await page.screenshot({ path: join(outDir, name) });
+    };
+    await page.reload();
+    await page.waitForSelector('body[data-rendered]');
+    await page.selectOption('#expression', 'sleepy');
+    await page.selectOption('#motion', 'nod');
+    await page.evaluate(() => { const k = window.__karakuri; for (let i = 0; i < 11; i++) k.driver.stepOnce(); k.redraw(); });
+    await page.screenshot({ path: join(outDir, 'preview-motion-expression.png') });
+    info.motion_state = await page.evaluate(() => ({ ...window.__karakuri.driver.state, params: window.__karakuri.model.params }));
+    await page.reload();
+    await page.waitForSelector('body[data-rendered]');
+    await page.check('#follow');
+    await page.hover('#stage', { position: { x: 380, y: 200 } }); // 右端付近 → pointer_x ≒ 0.9
+    await page.fill('#mouth', '0.5');
+    await page.evaluate(() => { const k = window.__karakuri; for (let i = 0; i < 40; i++) k.driver.stepOnce(); k.redraw(); });
+    await page.screenshot({ path: join(outDir, 'preview-pointer-mouth-physics.png') });
+    info.pointer_state = await page.evaluate(() => ({ ...window.__karakuri.driver.state, params: window.__karakuri.model.params }));
+    // 実時間の再生（requestAnimationFrame）: 再生ボタン → 一定時間 → 停止。進んだステップ数と捨てたステップ数を記録する
+    await page.click('#play-btn');
+    await page.waitForTimeout(1200);
+    await page.click('#play-btn');
+    info.playback = await page.evaluate(() => ({ k: window.__karakuri.driver.state.k, drive_info: document.getElementById('drive-info').textContent }));
+    // 空欄の送信は 0 として送らず、メッセージを出す（段 2-5 引き継ぎ指摘）
+    await page.fill('#raw-value', '');
+    await page.click('#raw-form button');
+    info.empty_value_message = await page.locator('#raw-message').innerText();
+    // スマホ幅（390 x 844）
+    const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    const mp = await mobile.newPage();
+    await mp.goto(url);
+    await mp.waitForSelector('body[data-rendered]');
+    await mp.selectOption('#motion', 'sweep');
+    await mp.evaluate(() => { const k = window.__karakuri; for (let i = 0; i < 20; i++) k.driver.stepOnce(); k.redraw(); });
+    info.mobile_scroll_width = await mp.evaluate(() => ({ doc: document.documentElement.scrollWidth, view: window.innerWidth }));
+    await mp.screenshot({ path: join(outDir, 'preview-mobile.png'), fullPage: true });
+    await mobile.close();
     info.console_errors = errors;
   }
 } finally {

@@ -197,6 +197,10 @@ Violation = {
 - 再生側の取り違え（範囲外・NaN・未知の ID・物理の駆動先）は、`set_params` が原子的に拒否し、状態を変えず、拒否ログに残す（既存の規則のまま。二重防御）。
 - 入力写像（顔追従・口パクの入力）の評価は 3-3 の層（`browser/karakuri-input.mjs`。外部依存なしの ES module）が行う。`composeParams` の `inputs` は、`applyInputs` が写した値を受け取る。
 
+## 段 3-4: プレビューへの統合も境界の外側
+
+実時間とステップ刻みの対応（`karakuri-clock.mjs`）と駆動（`preview-driver.mjs`）は境界の外側で、毎ステップ `set_params` → `step` を呼ぶだけ。境界の呼び出し 4 つ・`karakuri-spec` v3 は変えない。規則は [preview.md §9・§10](preview.md)。
+
 ## 段 3-3: 入力適用も境界の外側
 
 入力適用（`applyInputs` / `createInputLayer` / `inputTrace`）は境界に呼び出しを足さない。拒否（未知・非有限・範囲外・同じ駆動先の重複）は原子的で、拒否ログに残り、`set_params` へは何も渡らない。`load` は、入力写像の駆動先が物理の駆動先のとき `InvalidSpec` で拒否する。この層のソースは `fetch`・`XMLHttpRequest`・`WebSocket`・`sendBeacon`・`MediaRecorder`・`getUserMedia`・`toDataURL`・`toBlob`・外部 URL を含まず、静的な試験（`browser/test_input.mjs`）で固定している。

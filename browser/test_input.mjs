@@ -148,6 +148,25 @@ test('入力名・駆動先が toString・__proto__ でも継承に左右され�
   assert.equal(Object.getPrototypeOf(v), Object.prototype);
 });
 
+test('composeParams: パラメータ ID が __proto__ でも、既定値・表情・入力・モーションの値が own プロパティとして残る（段 3-3 再レビューの観測。段 3-4 で修正）', () => {
+  const doc = clone(SAMPLE);
+  doc.spec.parameters.push({ default: 0.25, id: '__proto__', max: 1, min: -1, type: 'Float', unit: 'ratio' });
+  doc.spec.expressions.push({ id: 'proto_e', values: [{ param_id: '__proto__', value: 0.5 }] });
+  doc.spec.motions.push({ id: 'proto_m', loop: false, duration_steps: 10, tracks: [{ param_id: '__proto__', keys: [{ step: 0, value: -1 }, { step: 10, value: 1 }] }] });
+  const own = (o) => Object.getOwnPropertyDescriptor(o, '__proto__')?.value;
+  const base = composeParams(doc, {}, 0);
+  assert.equal(own(base), 0.25, '既定値');
+  assert.equal(Object.getPrototypeOf(base), Object.prototype, 'プロトタイプは変わらない');
+  assert.equal(own(composeParams(doc, { expression: 'proto_e' }, 0)), 0.5, '表情');
+  assert.equal(own(composeParams(doc, { expression: 'proto_e', inputs: Object.fromEntries([['__proto__', 0.75]]) }, 0)), 0.75, '入力が表情を上書きする');
+  assert.equal(own(composeParams(doc, { motion: 'proto_m' }, 5)), 0, 'モーション（中点）');
+  assert.equal(own(composeParams(doc, { expression: 'proto_e', inputs: Object.fromEntries([['__proto__', 0.75]]), motion: 'proto_m' }, 10)), 1, 'モーションが最後に勝つ');
+  assert.deepEqual(Object.keys(expressionValues(doc, 'proto_e')), ['__proto__']);
+  assert.deepEqual(Object.keys(motionValues(doc, 'proto_m', 3)), ['__proto__']);
+  // 通常の ID のときの出力は従来と同じ
+  assert.deepEqual(composeParams(SAMPLE, {}, 0), { eye_open: 1, head_yaw: 0, mouth_open: 0 });
+});
+
 test('拒否ログは最大 1024 件で古い順に落とし、seq は通し番号のまま', () => {
   const layer = createInputLayer(SAMPLE);
   for (let i = 0; i < 1030; i++) layer.apply({ nope: i });

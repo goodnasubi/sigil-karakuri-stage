@@ -103,6 +103,15 @@ export function buildPreviewData({ samplePath, checkerPath, outDir }) {
     checker: { verdict: result.verdict, has_unverified_scope: result.has_unverified_scope === true, exit_code: c.status },
   };
   writeFileSync(join(outDir, 'provenance.json'), JSON.stringify(provenance, null, 2) + '\n');
+  // ページは data/preview-data.mjs を import して読む（ページのソースに fetch を持たない。段 3-4 の静的プライバシー試験の対象にするため）。
+  // 中身は仕様・チェッカ結果・出自・素材（base64）で、実行コードを含まない JSON のリテラルだけ。
+  const assetBase64 = {};
+  for (const [id, path] of Object.entries(assetFiles)) assetBase64[id] = readFileSync(join(outDir, path)).toString('base64');
+  const lit = (v) => JSON.stringify(v).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  writeFileSync(
+    join(outDir, 'preview-data.mjs'),
+    `// build_preview_data.mjs が生成（手で編集しない）。\nexport const specDoc = ${lit(JSON.parse(text))};\nexport const checkResult = ${lit(result)};\nexport const provenance = ${lit(provenance)};\nexport const assetBase64 = ${lit(assetBase64)};\n`,
+  );
   return { outDir, specDigest: digest, provenance, checkResult: result };
 }
 

@@ -1,13 +1,13 @@
 // 試験用の偽 WebGL2 キャンバス（呼び出しを記録するだけ。描画はしない）。段 2-5 の試験が共有する。
-export function makeFakeCanvas({ webgl2 = true, contextLost = false, width = 400, height = 400 } = {}) {
+export function makeFakeCanvas({ webgl2 = true, contextLost = false, width = 400, height = 400, shaderOk = true, linkOk = true } = {}) {
   const calls = [];
   const listeners = new Map();
   const state = { lost: contextLost };
   const gl = new Proxy(
     {
       isContextLost: () => state.lost,
-      getShaderParameter: () => true,
-      getProgramParameter: () => true,
+      getShaderParameter: () => shaderOk,
+      getProgramParameter: () => linkOk,
       getShaderInfoLog: () => '',
       getProgramInfoLog: () => '',
       getAttribLocation: (_p, name) => (name === 'a_pos' ? 0 : 1),
@@ -51,6 +51,7 @@ export function makeFakeCanvas({ webgl2 = true, contextLost = false, width = 400
     canvas,
     calls,
     requested,
+    listenerCount: () => listeners.size,
     loseContext() {
       state.lost = true;
       const fn = listeners.get('webglcontextlost');

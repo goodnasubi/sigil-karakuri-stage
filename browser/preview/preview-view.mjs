@@ -38,3 +38,22 @@ export function renderRejectionHtml(rej) {
     : (e.reason || '拒否');
   return `<li>${esc(text)}</li>`;
 }
+
+/**
+ * 「任意の値を送る」フォームの入力文字列を数値にする（段 3-4。段 2-5 引き継ぎ指摘: 空欄を黙って 0 にしない）。
+ * 空欄・空白だけは `{ ok: false }`（set_params を呼ばない）。`NaN`・`Infinity`・`-Infinity` は検査用にそのまま数値にする。
+ * それ以外は Number() の結果（数値でない文字列は NaN になり、set_params が拒否する）。
+ */
+export function parseRawValue(text) {
+  const t = String(text).trim();
+  if (t === '') return { ok: false, reason: '値が空です（0 とは扱わない）。数値か NaN・Infinity を入力してください' };
+  if (t === 'NaN') return { ok: true, value: NaN };
+  if (t === 'Infinity') return { ok: true, value: Infinity };
+  if (t === '-Infinity') return { ok: true, value: -Infinity };
+  return { ok: true, value: Number(t) };
+}
+
+/** 駆動状態の 1 行表示（ステップ数・モーションのステップ・追い上げで捨てたステップ・入力の拒否件数）。 */
+export function renderDriveInfo({ k, n, dropped, rejected, running }) {
+  return `${running ? '再生中' : '停止中'} ｜ ステップ ${k}（モーション ${n}）｜ 追い上げで捨てたステップ ${dropped} ｜ 入力の拒否 ${rejected} 件`;
+}

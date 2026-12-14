@@ -36,9 +36,7 @@ function findById(list, id, what) {
 /** 表情の値の組 { param_id: value }（param_id 昇順の順序で作る）。 */
 export function expressionValues(specDoc, id) {
   const e = findById(specDoc.spec.expressions, id, '表情');
-  const out = {};
-  for (const v of e.values) out[v.param_id] = v.value;
-  return out;
+  return Object.fromEntries(e.values.map((v) => [v.param_id, v.value])); // own プロパティとして作る（`__proto__` の ID でも値が落ちない）
 }
 
 /** ステップ n のモーションの値 { param_id: value }（トラックの宣言順）。 */
@@ -46,9 +44,7 @@ export function motionValues(specDoc, id, n) {
   if (!isIndex(n)) throw new Error(`再生ステップ n は 0 以上の安全な整数が必要: ${String(n)}`);
   const m = findById(specDoc.spec.motions, id, 'モーション');
   const s = motionLocalStep(m, n);
-  const out = {};
-  for (const tr of m.tracks) out[tr.param_id] = trackValueAt(tr.keys, s);
-  return out;
+  return Object.fromEntries(m.tracks.map((tr) => [tr.param_id, trackValueAt(tr.keys, s)]));
 }
 
 /**
@@ -59,14 +55,15 @@ export function motionValues(specDoc, id, n) {
 export function composeParams(specDoc, { expression = null, inputs = {}, motion = null } = {}, n = 0) {
   const s = specDoc.spec;
   const driven = new Set(s.physics.map((p) => p.target_param_id));
-  const out = {};
-  for (const p of s.parameters) if (!driven.has(p.id)) out[p.id] = p.default;
+  // 通常オブジェクトへの代入は `__proto__` を own プロパティにしないので、Map で重ねてから fromEntries で作る（段 3-4）
+  const out = new Map();
+  for (const p of s.parameters) if (!driven.has(p.id)) out.set(p.id, p.default);
   const layers = [];
   if (expression !== null) layers.push(expressionValues(specDoc, expression));
   layers.push(inputs);
   if (motion !== null) layers.push(motionValues(specDoc, motion, n));
-  for (const layer of layers) for (const [k, v] of Object.entries(layer)) out[k] = v;
-  return out;
+  for (const layer of layers) for (const [k, v] of Object.entries(layer)) out.set(k, v);
+  return Object.fromEntries(out);
 }
 
 /** reference.sigil の `--motion <ID> --motion-steps <N>` と同じ形の記録（n = 0 .. steps-1）。 */

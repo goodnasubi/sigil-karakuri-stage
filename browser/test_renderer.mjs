@@ -132,6 +132,38 @@ await test('素材のバイト列が宣言ハッシュと違う・形式不正�
   eq(r3.error.kind, 'AssetError');
 });
 
+await test('作成が途中で失敗したら、作った GL 資源（シェーダー・プログラム・テクスチャ）とイベントリスナを解放する（段 3-4。段 2-5 引き継ぎ指摘）', async () => {
+  const count = (calls, name) => calls.filter((c) => c[0] === name).length;
+  // シェーダーのコンパイル失敗
+  const f1 = makeFakeCanvas({ shaderOk: false });
+  eq((await createRenderer(f1.canvas, assets, { decode })).error.kind, 'ShaderError');
+  eq(count(f1.calls, 'deleteShader'), count(f1.calls, 'createShader'), 'コンパイル失敗: シェーダーを解放');
+  eq(f1.listenerCount(), 0, 'コンパイル失敗: リスナを外す');
+  // プログラムのリンク失敗
+  const f2 = makeFakeCanvas({ linkOk: false });
+  eq((await createRenderer(f2.canvas, assets, { decode })).error.kind, 'ShaderError');
+  eq(count(f2.calls, 'deleteProgram'), 1, 'リンク失敗: プログラムを解放');
+  eq(count(f2.calls, 'deleteShader'), 2);
+  eq(f2.listenerCount(), 0);
+  // 2 つ目の素材で失敗: 1 つ目のテクスチャも解放する
+  const f3 = makeFakeCanvas();
+  let calls = 0;
+  const r3 = await createRenderer(f3.canvas, assets, { decode: async () => { calls += 1; if (calls === 2) throw new Error('bad png'); return { fake: 'bitmap' }; } });
+  eq(r3.error.kind, 'AssetError');
+  truthy(count(f3.calls, 'createTexture') >= 1, '1 つ目のテクスチャは作った');
+  eq(count(f3.calls, 'deleteTexture'), count(f3.calls, 'createTexture'), '素材の失敗: 作ったテクスチャをすべて解放');
+  eq(count(f3.calls, 'deleteProgram'), 1);
+  eq(count(f3.calls, 'deleteShader'), 2);
+  eq(f3.listenerCount(), 0);
+  // 正常に作れたレンダラの dispose は、シェーダーも解放する
+  const f4 = makeFakeCanvas();
+  const r4 = (await createRenderer(f4.canvas, assets, { decode })).value;
+  r4.dispose();
+  eq(count(f4.calls, 'deleteShader'), 2);
+  eq(count(f4.calls, 'deleteTexture'), count(f4.calls, 'createTexture'));
+  eq(f4.listenerCount(), 0);
+});
+
 await test('view の不正値は描かずに失敗し、dispose 後は描けない', async () => {
   const f = makeFakeCanvas();
   const r = (await createRenderer(f.canvas, assets, { decode })).value;
@@ -142,7 +174,7 @@ await test('view の不正値は描かずに失敗し、dispose 後は描けな�
 });
 
 await test('外部ライブラリ・CDN に依存しない（import は相対パスか node: だけ。Canvas2D も使わない）', () => {
-  for (const file of ['karakuri-renderer.mjs', 'preview/preview-model.mjs', 'preview/preview-view.mjs', 'preview/preview.mjs']) {
+  for (const file of ['karakuri-renderer.mjs', 'preview/preview-model.mjs', 'preview/preview-view.mjs', 'preview/preview-driver.mjs', 'preview/preview.mjs', 'karakuri-clock.mjs']) {
     const src = readFileSync(join(here, file), 'utf8');
     for (const m of src.matchAll(/(?:^|\n)\s*import\s[^;]*?from\s+'([^']+)'/g)) {
       truthy(m[1].startsWith('./') || m[1].startsWith('../') || m[1].startsWith('node:'), `${file}: 外部の import ${m[1]}`);

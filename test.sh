@@ -530,6 +530,7 @@ echo "ok: conformance (reference vs browser backend)"
 # 段2-5 WebGL2 最小レンダラとシジ（合成素材）プレビュー（偽 GL。実ブラウザでの表示は docs/preview.md の手順で別に確認する）
 node browser/test_renderer.mjs
 node browser/test_preview.mjs "$tmp/sample1.json" "$checker"
+node browser/test_preview_drive.mjs "$tmp/sample1.json" "$checker"
 echo "ok: webgl2 renderer and preview"
 
 echo "全テスト合格"

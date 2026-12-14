@@ -71,8 +71,18 @@ export async function createRenderer(canvas, assets, options = {}) {
   };
   if (typeof canvas.addEventListener === 'function') canvas.addEventListener('webglcontextlost', onLost);
 
+  // 作成の途中で失敗したときに、ここまでに作った GL 資源とイベントリスナを解放する（段 3-4。段 2-5 引き継ぎ指摘）
+  const made = { shaders: [], program: null, textures: [] };
+  const release = (failure) => {
+    if (typeof canvas.removeEventListener === 'function') canvas.removeEventListener('webglcontextlost', onLost);
+    for (const t of made.textures) gl.deleteTexture(t);
+    if (made.program !== null) gl.deleteProgram(made.program);
+    for (const sh of made.shaders) gl.deleteShader(sh);
+    return failure;
+  };
   const compile = (type, source) => {
     const sh = gl.createShader(type);
+    made.shaders.push(sh);
     gl.shaderSource(sh, source);
     gl.compileShader(sh);
     if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) return { error: gl.getShaderInfoLog(sh) || 'compile failed' };
@@ -80,12 +90,13 @@ export async function createRenderer(canvas, assets, options = {}) {
   };
   const vs = compile(gl.VERTEX_SHADER, VERTEX_SHADER_SOURCE);
   const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SOURCE);
-  if (vs.error || fs.error) return fail('ShaderError', `シェーダーのコンパイルに失敗: ${vs.error ?? fs.error}`);
+  if (vs.error || fs.error) return release(fail('ShaderError', `シェーダーのコンパイルに失敗: ${vs.error ?? fs.error}`));
   const program = gl.createProgram();
+  made.program = program;
   gl.attachShader(program, vs.shader);
   gl.attachShader(program, fs.shader);
   gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return fail('ShaderError', `プログラムのリンクに失敗: ${gl.getProgramInfoLog(program) || ''}`);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return release(fail('ShaderError', `プログラムのリンクに失敗: ${gl.getProgramInfoLog(program) || ''}`));
   const loc = {
     pos: gl.getAttribLocation(program, 'a_pos'),
     uv: gl.getAttribLocation(program, 'a_uv'),
@@ -99,15 +110,16 @@ export async function createRenderer(canvas, assets, options = {}) {
   const declared = new Map();
   for (const id of Object.keys(assets ?? {}).sort()) {
     const a = assets[id];
-    if (!a || !(a.bytes instanceof Uint8Array) || typeof a.sha256 !== 'string') return fail('AssetError', `素材 ${id} の形式が不正（{ bytes: Uint8Array, sha256: string } が必要）`, { asset_id: id });
-    if (sha256Hex(a.bytes) !== a.sha256) return fail('AssetError', `素材 ${id} のバイト列の SHA-256 が宣言と一致しない`, { asset_id: id });
+    if (!a || !(a.bytes instanceof Uint8Array) || typeof a.sha256 !== 'string') return release(fail('AssetError', `素材 ${id} の形式が不正（{ bytes: Uint8Array, sha256: string } が必要）`, { asset_id: id }));
+    if (sha256Hex(a.bytes) !== a.sha256) return release(fail('AssetError', `素材 ${id} のバイト列の SHA-256 が宣言と一致しない`, { asset_id: id }));
     let image;
     try {
       image = await decode(a.bytes);
     } catch (e) {
-      return fail('AssetError', `素材 ${id} を画像として復号できない: ${e && e.message ? e.message : e}`, { asset_id: id });
+      return release(fail('AssetError', `素材 ${id} を画像として復号できない: ${e && e.message ? e.message : e}`, { asset_id: id }));
     }
     const tex = gl.createTexture();
+    made.textures.push(tex);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); // 反転は decode 側の責務
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -213,6 +225,7 @@ export async function createRenderer(canvas, assets, options = {}) {
       gl.deleteBuffer(vbo);
       gl.deleteBuffer(ibo);
       gl.deleteProgram(program);
+      for (const sh of made.shaders) gl.deleteShader(sh);
     },
   };
   return ok(Object.freeze(renderer));
