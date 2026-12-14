@@ -2,12 +2,13 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<title>Karakuri プレビュー（段 2-5）</title>
+<title>Karakuri プレビュー（段 3-4）</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   body { font-family: system-ui, sans-serif; margin: 1rem; color: #222; background: #fafafa; }
-  main { display: grid; grid-template-columns: 420px 1fr; gap: 1.5rem; align-items: start; }
-  canvas { width: 400px; height: 400px; border: 1px solid #999; background: #eee; }
+  main { display: grid; grid-template-columns: minmax(0, 420px) 1fr; gap: 1.5rem; align-items: start; }
+  canvas { width: 100%; max-width: 400px; aspect-ratio: 1; height: auto; border: 1px solid #999; background: #eee; touch-action: none; }
+  @media (max-width: 720px) { main { grid-template-columns: 1fr; } }
   #unverified-scope { border: 2px solid #b36b00; background: #fff4e0; padding: .4rem .8rem; margin: .5rem 0; }
   #render-error { border: 2px solid #b00020; background: #fde7ea; padding: .6rem; }
   label { display: block; margin: .4rem 0; }
@@ -16,16 +17,25 @@
 </style>
 </head>
 <body>
-<h1>Karakuri プレビュー（段 2-5）</h1>
+<h1>Karakuri プレビュー（段 3-4）</h1>
 <main>
   <div>
     <canvas id="stage" width="400" height="400"></canvas>
     <p id="step-info">step_count: 0</p>
+    <p id="drive-info"></p>
   </div>
   <div>
     <div id="status"></div>
     <div id="error"></div>
-    <h2>パラメータ</h2>
+    <h2>動かす（段 3-4）</h2>
+    <button id="play-btn" type="button">再生</button>
+    <label>表情 <select id="expression"><option value="">（なし）</option></select></label>
+    <label>モーション <select id="motion"><option value="">（なし）</option></select></label>
+    <label><input id="follow" type="checkbox"> マウス位置で顔を追う（キャンバス上の位置を -1〜1 の数値にするだけ）</label>
+    <label>口の開き度（0〜1） <input id="mouth" type="range" min="0" max="1" step="0.01" value="0"></label>
+    <label><input id="mouth-seq" type="checkbox"> 口パクの固定列を使う</label>
+    <p>物理の揺れ（hair_sway）は head_yaw に追従して自動で動きます（再生中・ステップ実行時）。</p>
+    <h2>パラメータ（停止中だけ手動で動かせる）</h2>
     <div id="sliders"></div>
     <button id="step-btn" type="button">1 ステップ進める</button>
     <h2>任意の値を送る（検査用）</h2>
@@ -34,6 +44,7 @@
       <input id="raw-value" placeholder="値（NaN・Infinity・範囲外も可）" value="NaN">
       <button type="submit">set_params を呼ぶ</button>
     </form>
+    <p id="raw-message" role="status"></p>
     <h2>拒否の記録</h2>
     <ul id="rejections"></ul>
   </div>
