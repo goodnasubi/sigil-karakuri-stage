@@ -55,7 +55,8 @@ export function compareFrames(specDoc, actual, reference) {
     fail('frame', null, 'type', actual, reference);
     return { ok: false, failures };
   }
-  if (keysDiffer(actual, FRAME_KEYS)) fail('frame', null, 'keys', Object.keys(actual).sort(), Object.keys(reference).sort());
+  // 欄の集合は実測側・参照側の両方を固定の集合と照らす（参照出力のスキーマ変更も取りこぼさない）
+  if (keysDiffer(actual, FRAME_KEYS) || keysDiffer(reference, FRAME_KEYS)) fail('frame', null, 'keys', Object.keys(actual).sort(), Object.keys(reference).sort());
   for (const k of ['spec_digest', 'step_count']) if (!Object.is(actual[k], reference[k])) fail(`frame.${k}`, null, k, actual[k], reference[k]);
   if (!Array.isArray(actual.commands) || !Array.isArray(reference.commands)) {
     fail('frame.commands', null, 'type', actual.commands, reference.commands);
@@ -75,7 +76,7 @@ export function compareFrames(specDoc, actual, reference) {
       fail(at, pid, 'type', a, r);
       continue;
     }
-    if (keysDiffer(a, COMMAND_KEYS)) fail(at, pid, 'keys', Object.keys(a).sort(), Object.keys(r).sort());
+    if (keysDiffer(a, COMMAND_KEYS) || keysDiffer(r, COMMAND_KEYS)) fail(at, pid, 'keys', Object.keys(a).sort(), Object.keys(r).sort());
     // 描画順（commands の列の順序）は part_id の完全一致で見る。入れ替えは数値が許容誤差以内でもここで落ちる。
     for (const k of ['part_id', 'asset_id', 'asset_sha256', 'opacity']) {
       if (!Object.is(a[k], r[k])) fail(`${at}.${k}`, pid, k, a[k], r[k]);

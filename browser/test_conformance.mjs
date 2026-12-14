@@ -220,6 +220,22 @@ test('完全一致の欄: opacity・uvs・triangles・asset_id・asset_sha256・
   }
 });
 
+test('欄の集合: 参照側だけに欄が追加・欠落した場合も不合格（実測側のみの検査にならない）', () => {
+  const cases = {
+    参照のフレーム直下に追加: (r) => { r.extra = 1; },
+    参照のコマンドに追加: (r) => { r.commands[0].tint = 1; },
+    参照のフレーム欄の欠落: (r) => { delete r.step_count; },
+    参照のコマンド欄の欠落: (r) => { delete r.commands[0].uvs; },
+  };
+  for (const [name, mutate] of Object.entries(cases)) {
+    const r = clone(R);
+    mutate(r);
+    const res = compareFrames(SAMPLE, clone(R), r);
+    assert.equal(res.ok, false, name);
+    assert.ok(res.failures.some((f) => f.field === 'keys' || f.field === 'step_count' || f.field === 'uvs'), name);
+  }
+});
+
 test('不合格の出力: 全件を集め、パーツ・欄・実測値・参照値・許容誤差を含む。比較は不合格を取りこぼさない', () => {
   const a = clone(R);
   a.commands[0].vertices[0][0] += 1;
