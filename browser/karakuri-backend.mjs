@@ -732,21 +732,27 @@ export function createBackend() {
   /** @type {WeakMap<object, object>} */
   const states = new WeakMap();
 
-  class Handle {
-    constructor(state) {
-      states.set(this, state);
-      Object.freeze(this);
-    }
-    get spec_digest() {
-      return states.get(this).digest;
-    }
-    get step_count() {
-      return states.get(this).stepCount;
-    }
-    /** 読み取り専用の拒否ログ（古い順の凍結配列。取得のたびに新しい配列を返す）。 */
-    get rejection_log() {
-      return Object.freeze(states.get(this).log.slice());
-    }
+  // ハンドルの原型。`constructor` を持たせない（ハンドルから発行手段へ到達できないようにする）。
+  // 内部状態への登録はこのクロージャの中の createHandle だけが行う。
+  const handleProto = Object.freeze(
+    Object.create(null, {
+      spec_digest: { get() { return stateOrThrow(this).digest; }, enumerable: true },
+      step_count: { get() { return stateOrThrow(this).stepCount; }, enumerable: true },
+      /** 読み取り専用の拒否ログ（古い順の凍結配列。取得のたびに新しい配列を返す）。 */
+      rejection_log: { get() { return Object.freeze(stateOrThrow(this).log.slice()); }, enumerable: true },
+    }),
+  );
+
+  function stateOrThrow(h) {
+    const st = states.get(h);
+    if (st === undefined) throw new TypeError('Karakuri のハンドルではない');
+    return st;
+  }
+
+  function createHandle(state) {
+    const h = Object.create(handleProto);
+    states.set(h, state);
+    return Object.freeze(h);
   }
 
   function stateOf(handle) {
@@ -830,7 +836,7 @@ export function createBackend() {
         log: [],
         logSeq: 0,
       };
-      return ok(new Handle(state));
+      return ok(createHandle(state));
     } catch (e) {
       if (e instanceof Issue) return issueResult(e);
       throw e;

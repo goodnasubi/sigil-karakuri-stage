@@ -44,7 +44,7 @@ import { load, set_params, step, frame } from './karakuri-backend.mjs';
 | `step_count` | 受理した `step` の回数（`Int`。`frame` の `step_count` と同じ） |
 | `rejection_log` | 拒否ログ（§4）。古い順の凍結配列。取得のたびに新しい配列を返す |
 
-未発行・偽造（`{}`、`Object.create(handle)`、複製）・別バックエンドが発行したハンドルは、`set_params` / `step` / `frame` が各エラー型の `InvalidHandle` で拒否する。
+ハンドルの原型は凍結され `constructor` を持たない（ハンドルから発行手段へ到達できない）。未発行・偽造（`{}`、`Object.create(handle)`、`Object.create(Object.getPrototypeOf(handle))`、複製）・別バックエンドが発行したハンドルは、`set_params` / `step` / `frame` が各エラー型の `InvalidHandle` で拒否する。
 
 ## 2. エラー
 

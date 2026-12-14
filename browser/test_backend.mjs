@@ -468,6 +468,16 @@ test('無効なハンドル（未発行・偽造・別バックエンド発行�
     expectErr(step(f, 0.016), 'StepError', 'InvalidHandle');
     expectErr(frame(f), 'FrameError', 'InvalidHandle');
   }
+  // ハンドルから発行手段（constructor・原型）へ到達して、未検査の状態を正規のハンドルとして登録することはできない
+  assert.equal(own.constructor, undefined);
+  const proto = Object.getPrototypeOf(own);
+  assert.equal(proto.constructor, undefined);
+  assert.ok(Object.isFrozen(proto));
+  const viaProto = Object.create(proto);
+  expectErr(frame(viaProto), 'FrameError', 'InvalidHandle');
+  expectErr(set_params(viaProto, { head_yaw: 0 }), 'ParamError', 'InvalidHandle');
+  assert.throws(() => viaProto.step_count, TypeError);
+  for (const tryForge of [() => new own.constructor({ digest: 'x' }), () => new proto.constructor({})]) assert.throws(tryForge, TypeError);
   // 別バックエンドの呼び出しは自分のハンドルだけを受け付ける
   assert.ok(other.frame(foreign).ok);
   expectErr(other.frame(own), 'FrameError', 'InvalidHandle');
