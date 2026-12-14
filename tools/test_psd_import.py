@@ -407,6 +407,21 @@ class Reject(Base):
         bad = bytes([0, 0, 128, 255, 0, 0, 255, 255]) + dflt * 3
         self.one(raster("br", 0, 0, 2, 2, ranges=bad), P.BLEND_RANGE)
 
+    def test_channel_blend_restriction(self):
+        # 赤を合成から除外する非空の brst は全体拒否（レイヤー・グループとも）
+        brst = struct.pack(">I", 0)
+        self.one(raster("br", 0, 0, 2, 2, blocks=[(b"brst", brst)]), P.CHANNEL_RESTRICT)
+        self.assertRejected(
+            make_psd([group("g", [raster("c", 0, 0, 2, 2)], blocks=[(b"brst", brst)])]),
+            [("g", P.CHANNEL_RESTRICT)])
+
+    def test_empty_brst_accepted(self):
+        # 空の brst は従来どおり受理
+        data = make_psd([raster("a", 0, 0, 2, 2, blocks=[(b"brst", b"")])])
+        reasons, files = P.import_psd(data)
+        self.assertEqual(reasons, [])
+        self.assertTrue(files)
+
     def test_blend_range_default_ok(self):
         dflt = bytes([0, 0, 255, 255, 0, 0, 255, 255]) * 4
         reasons, files = P.import_psd(make_psd([raster("a", 0, 0, 2, 2, ranges=dflt)]))

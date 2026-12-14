@@ -50,6 +50,7 @@ INVALID_NAME = "invalid_name"
 NO_LAYERS = "no_layers"
 CORRUPT = "corrupt"
 BLEND_RANGE = "blend_range"
+CHANNEL_RESTRICT = "channel_blend_restriction"
 
 ADJUSTMENT_KEYS = {
     b"brit", b"levl", b"curv", b"expA", b"vibA", b"hue ", b"hue2", b"blnc",
@@ -288,6 +289,9 @@ def check_common(rec, path, is_group):
     br = rec["blend_ranges"]
     if any(br[i:i + 8] != DEFAULT_BLEND_RANGE for i in range(0, len(br), 8)):
         rs.append(reason(path, BLEND_RANGE, "非デフォルトのブレンド範囲（Blend If）"))
+    if blocks.get(b"brst"):
+        rs.append(reason(path, CHANNEL_RESTRICT,
+                         "チャンネル別の合成制限（Advanced Blending の brst）"))
     if rec["clipping"] != 0:
         rs.append(reason(path, CLIPPING, "クリッピングマスク"))
     if rec["mask_len"] > 0 or any(cid in (-2, -3) for cid, _ in rec["channels"]):
