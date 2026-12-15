@@ -188,7 +188,7 @@ test('署名ワークフロー: PRで動かず、鍵を参照するのは sign �
   assert.match(jobs.sign, /needs:\s*build/);
   assert.match(jobs.sign, /if:\s*github\.event_name == 'release' \|\| github\.ref == 'refs\/heads\/main'/);
   assert.match(jobs.sign, /environment:\s*attest-signing/);
-  const refs = text.match(/secrets\.[A-Z_]+/g) ?? [];
+  const refs = text.match(/secrets\.[A-Z0-9_]+/g) ?? [];
   assert.deepEqual(refs, ['secrets.FORGE_ATTEST_SIGNING_KEY_B64'], 'シークレットの参照は署名鍵 1 つだけ');
   assert.ok(stripComments(jobs.sign).includes('umask 077'), '鍵ファイルは 0600');
   assert.ok(stripComments(jobs.sign).includes('chmod 600'), '鍵ファイルは 0600');
