@@ -173,26 +173,32 @@ test('PR ジョブ: .github/workflows の全ワークフローは PR・コメン
   assert.ok(!/\bsecrets\./.test(stripComments(read('.github/workflows/gate.yml'))));
 });
 
-test('署名の雛形: PR・pull_request_target で動かず、鍵を参照するのは sign ジョブだけで、保護ブランチ／リリースかつテスト合格後・保護環境つき', () => {
-  const text = read('ci/forge-attest-bundle.template.yml');
+test('署名ワークフロー: PRで動かず、鍵を参照するのは sign ジョブだけで、保護ブランチ／リリースかつテスト合格後・保護環境つき', () => {
+  const text = read('.github/workflows/bundle-attest.yml');
   const { jobs, head } = jobsOf(text);
-  assert.deepEqual(Object.keys(jobs).sort(), ['build', 'sign']);
-  assert.ok(!UNTRUSTED_TRIGGER.test(head), '雛形の起動条件に PR 系・コメント系・workflow_run を含めない');
+  assert.deepEqual(Object.keys(jobs).sort(), ['build', 'sign', 'verify']);
+  assert.ok(!UNTRUSTED_TRIGGER.test(head), '起動条件に PR 系・コメント系・workflow_run を含めない');
   assert.ok(!/id-token/.test(text), 'id-token 権限を足さない（OIDC 経由の鍵の取り出しを許さない）');
   assert.match(head, /push:\s*\n\s*branches:\s*\[main\]/);
   assert.match(head, /release:\s*\n\s*types:\s*\[published\]/);
   assert.match(head, /permissions:\s*\n\s*contents:\s*read/);
   assert.ok(!KEY.test(head), 'ワークフロー全体の env などに鍵を置かない');
   assert.ok(!KEY.test(jobs.build), 'build ジョブ（鍵なし）がシークレットを参照しない');
+  assert.ok(!KEY.test(jobs.verify), 'verify ジョブ（鍵なし）がシークレットを参照しない');
   assert.match(jobs.sign, /needs:\s*build/);
   assert.match(jobs.sign, /if:\s*github\.event_name == 'release' \|\| github\.ref == 'refs\/heads\/main'/);
   assert.match(jobs.sign, /environment:\s*attest-signing/);
-  const refs = text.match(/secrets\.[A-Z_]+/g) ?? [];
-  assert.deepEqual(refs, ['secrets.FORGE_ATTEST_SIGNING_KEY'], 'シークレットの参照は署名鍵 1 つだけ');
+  const refs = text.match(/secrets\.[A-Z0-9_]+/g) ?? [];
+  assert.deepEqual(refs, ['secrets.FORGE_ATTEST_SIGNING_KEY_B64'], 'シークレットの参照は署名鍵 1 つだけ');
   assert.ok(stripComments(jobs.sign).includes('umask 077'), '鍵ファイルは 0600');
+  assert.ok(stripComments(jobs.sign).includes('chmod 600'), '鍵ファイルは 0600');
   assert.ok(!/echo[^\n]*\$FORGE_ATTEST_SIGNING_KEY|cat[^\n]*signing\.key/.test(jobs.sign), '鍵をログへ出さない');
-  // 未確定の呼び出しは失敗で止める（黙って成功させない）
-  assert.match(jobs.sign, /exit 1/);
+  assert.match(jobs.sign, /forge-attest sign/, '実署名を呼ぶ');
+  assert.match(jobs.verify, /forge-attest verify/, '検証ゲートを呼ぶ');
+  assert.match(jobs.verify, /check_attest_payload\.mjs/, 'ペイロード一致確認を重ねる');
+  for (const m of text.matchAll(/^\s*ref:\s*(\S+)\s*$/gm)) {
+    assert.match(m[1], /^[0-9a-f]{40}$/, `checkout の ref はフル SHA: ${m[1]}`);
+  }
 });
 
 test('署名鍵・秘密の実体がリポジトリに無い（PEM の鍵ブロックを置かない）', () => {
