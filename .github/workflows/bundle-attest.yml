@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: goodnasubi/sigil-forge-attest
-          ref: d8672dc
+          ref: d8672dc49f0ba27ffb3666fd3a9fe745941fc908
           path: forge-attest
           persist-credentials: false
       - run: cargo build --locked --manifest-path compiler/Cargo.toml
@@ -85,19 +85,17 @@ jobs:
           set -eu
           umask 077
           key="$RUNNER_TEMP/forge-attest-signing.key"
+          trap 'rm -f "$key"' EXIT
           printf '%s' "$FORGE_ATTEST_SIGNING_KEY_B64" | base64 -d > "$key"
           chmod 600 "$key"
-          trap 'rm -f "$key"' EXIT
+          unset FORGE_ATTEST_SIGNING_KEY_B64
           chmod +x out/forge-attest
           name=$(jq -r .spec_name out/bundle-dir/bundle.json)
           version=$(jq -r .spec_digest out/bundle-dir/bundle.json)
           repo=$(jq -r .source.repo out/bundle-dir/bundle.json)
           commit=$(jq -r .source.commit out/bundle-dir/bundle.json)
-          dep_args=""
-          for dep in $(jq -r '.entries[] | "\(.name),\(.source),\(.pin),\(.sha256)"' out/dep-lock.json); do
-            dep_args="$dep_args --dep $dep"
-          done
-          # shellcheck disable=SC2086
+          dep_args=()
+          while IFS= read -r dep; do dep_args+=(--dep "$dep"); done < <(jq -r '.entries[] | "\(.name),\(.source),\(.pin),\(.sha256)"' out/dep-lock.json)
           out/forge-attest sign --key "$key" \
             --trust-bundle config/attest/trust-bundle.json \
             --revocations config/attest/revocations.json \
@@ -106,7 +104,7 @@ jobs:
             --kind karakuri-bundle --name "$name" --version "$version" \
             --built-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --source-repo "$repo" --source-commit "$commit" \
-            --clock-error 5 $dep_args
+            --clock-error 5 "${dep_args[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-signed
@@ -133,18 +131,15 @@ jobs:
         run: |
           set -eu
           chmod +x out/forge-attest
-          measured=""
-          for m in $(jq -r '.entries[] | "\(.name):\(.sha256)"' out/dep-lock.json); do
-            measured="$measured --measured $m"
-          done
-          # shellcheck disable=SC2086
+          measured=()
+          while IFS= read -r m; do measured+=(--measured "$m"); done < <(jq -r '.entries[] | "\(.name):\(.sha256)"' out/dep-lock.json)
           out/forge-attest verify --artifact out/bundle-dir/bundle.json \
             --attest out/bundle-dir/bundle.json.attest.json \
             --trust-bundle config/attest/trust-bundle.json \
             --revocations config/attest/revocations.json \
             --lock out/dep-lock.json --allowlist out/dep-allowlist.json \
             --kind karakuri-bundle --repo "$GITHUB_REPOSITORY" \
-            --clock-error 5 --report out/verify-report.json $measured
+            --clock-error 5 --report out/verify-report.json "${measured[@]}"
           node browser/verify_bundle.mjs out/bundle-dir
           node browser/check_attest_payload.mjs out/bundle-dir
           name=$(jq -r .spec_name out/bundle-dir/bundle.json)

@@ -196,6 +196,9 @@ test('署名ワークフロー: PRで動かず、鍵を参照するのは sign �
   assert.match(jobs.sign, /forge-attest sign/, '実署名を呼ぶ');
   assert.match(jobs.verify, /forge-attest verify/, '検証ゲートを呼ぶ');
   assert.match(jobs.verify, /check_attest_payload\.mjs/, 'ペイロード一致確認を重ねる');
+  for (const m of text.matchAll(/^\s*ref:\s*(\S+)\s*$/gm)) {
+    assert.match(m[1], /^[0-9a-f]{40}$/, `checkout の ref はフル SHA: ${m[1]}`);
+  }
 });
 
 test('署名鍵・秘密の実体がリポジトリに無い（PEM の鍵ブロックを置かない）', () => {

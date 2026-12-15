@@ -7,7 +7,7 @@ ADR 0004 決定 4・5 に基づく。Karakuri は署名・検証を実装しな�
 | 項目 | 状態 |
 |---|---|
 | 署名 CI（`.github/workflows/bundle-attest.yml`） | 導入済み。`push`（main）／`release` のみ起動し、PR では動かない。鍵を受け取るのは `sign` ジョブだけ（テスト合格後、保護環境 `attest-signing`） |
-| 保護環境 `attest-signing` | 用意済み。デプロイ可能ブランチは `main` のみ。署名鍵（ci-build）と policy-sign 鍵はこの環境の secrets にだけ置く（値はリポジトリ・ログに出さない） |
+| 保護環境 `attest-signing` | 用意済み。デプロイ可能ブランチは `main` とリリースタグ `v*` のみ。署名鍵（ci-build）と policy-sign 鍵はこの環境の secrets にだけ置く（値はリポジトリ・ログに出さない） |
 | 信頼束・失効一覧（`config/attest/trust-bundle.json`・`revocations.json`） | 公開情報のみをリポジトリに置く。ci-build 鍵と policy-sign 鍵（有効期限 2027-12-15）。失効一覧は policy-sign 鍵で署名済み（失効 0 件） |
 | 検証ゲート | `verify` ジョブ（鍵なし）が forge-attest `verify`（`Verified`・終了コード 0 が必須）→ 束の検証 → ペイロード一致確認の順で通し、署名つき束と Atelier 用検証結果（`karakuri/<仕様名>.attest-result.json`）を成果物 `karakuri-bundle-signed` として出す |
 | 検証結果の扱い（`browser/karakuri-attest-policy.mjs`） | 模擬の結果 7 分類で決定 5 の表どおりを試験 |
