@@ -26,7 +26,11 @@ const goodPayload = () => ({
   artifact_kind: 'karakuri-bundle', artifact_name: 'siji_minimal', artifact_version: 'a'.repeat(64),
   artifact_sha256: 'e'.repeat(64), built_at: '2026-12-16T00:00:00Z',
   source_repo: 'goodnasubi/sigil-karakuri-stage', source_commit: 'd'.repeat(40),
-  dependencies: expectedDependencies(manifest),
+  dependencies: [
+    { name: 'karakuri-exporter', source: 'goodnasubi/sigil-karakuri-stage', pin: 'd'.repeat(40), sha256: 'b'.repeat(64) },
+    { name: 'karakuri-checker', source: 'goodnasubi/sigil-karakuri-stage', pin: 'd'.repeat(40), sha256: 'c'.repeat(64) },
+    { name: 'karakuri-spec', source: 'karakuri-bundle/spec.json', pin: 'spec-v3', sha256: 'a'.repeat(64) },
+  ],
 });
 
 test('一致するペイロードは通る（dependencies の順序違いも可）', () => {
@@ -83,6 +87,20 @@ test('CLI: 一致で 0、不一致・証明なしで 1', () => {
   r = spawnSync('node', [cli, dir], { encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /PolicyError/);
+});
+
+test('欠落欄が両側で欠けても一致扱いにならない', () => {
+  const noName = { ...manifest }; delete noName.spec_name;
+  const p1 = goodPayload(); delete p1.artifact_name;
+  assert.ok(payloadMismatch(p1, noName));
+  const empty = { ...manifest, spec_name: '', spec_digest: '' };
+  const p2 = goodPayload(); p2.artifact_name = ''; p2.artifact_version = '';
+  assert.ok(payloadMismatch(p2, empty));
+  const noVer = { ...manifest, generator: { ...manifest.generator } }; delete noVer.generator.spec_version;
+  assert.equal(expectedDependencies(noVer), null);
+  const nullSha = { ...manifest, generator: { ...manifest.generator, exporter: { id: 'x', sha256: null } } };
+  assert.equal(expectedDependencies(nullSha), null);
+  assert.ok(payloadMismatch(goodPayload(), nullSha));
 });
 
 console.log(`ok: ${passed} 件`);

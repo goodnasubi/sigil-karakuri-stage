@@ -5,6 +5,8 @@
 export const ATTEST_KIND = 'karakuri-bundle';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEX40 = /^[0-9a-f]{40}$/;
 const sameKeys = (o, keys) => {
   const a = Object.keys(o).sort();
   const b = [...keys].sort();
@@ -16,8 +18,11 @@ export function expectedDependencies(manifest) {
   if (!isObj(manifest) || !isObj(manifest.source) || !isObj(manifest.generator)) return null;
   const src = manifest.source;
   const g = manifest.generator;
-  if (typeof src.repo !== 'string' || src.repo === '' || typeof src.commit !== 'string' || src.commit === '') return null;
+  if (typeof src.repo !== 'string' || src.repo === '' || !HEX40.test(src.commit ?? '')) return null;
   if (!isObj(g.exporter) || !isObj(g.checker)) return null;
+  if (!HEX64.test(g.exporter.sha256 ?? '') || !HEX64.test(g.checker.sha256 ?? '')) return null;
+  if (!Number.isInteger(g.spec_version) || g.spec_version <= 0) return null;
+  if (!HEX64.test(manifest.spec_digest ?? '')) return null;
   return [
     { name: 'karakuri-exporter', source: src.repo, pin: src.commit, sha256: g.exporter.sha256 },
     { name: 'karakuri-checker', source: src.repo, pin: src.commit, sha256: g.checker.sha256 },
@@ -43,6 +48,8 @@ function depsMatch(actual, manifest) {
 export function payloadMismatch(payload, manifest) {
   if (!isObj(payload)) return 'ペイロードがありません';
   if (!isObj(manifest) || !isObj(manifest.source)) return '束のマニフェストが読めません';
+  if (typeof manifest.spec_name !== 'string' || manifest.spec_name === '') return '束の spec_name が欠落しています';
+  if (!HEX64.test(manifest.spec_digest ?? '')) return '束の spec_digest が欠落または不正です';
   if (payload.artifact_kind !== ATTEST_KIND) return `artifact_kind が ${ATTEST_KIND} ではありません`;
   if (payload.artifact_name !== manifest.spec_name) return 'artifact_name が束の spec_name と一致しません';
   if (payload.artifact_version !== manifest.spec_digest) return 'artifact_version が束の spec_digest と一致しません';
