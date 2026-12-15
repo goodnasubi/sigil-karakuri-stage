@@ -103,6 +103,7 @@ Karakuri は、仕様と検査結果を **1 つのディレクトリ（連携束
 
 - **開発中の束**: ポリシーに `mode = "warn"`・期限（最大 90 日）・理由を明記した場合に限り、`Unsigned` などの束を「**出所不明**」と目立つ印をつけて表示できる（ADR 0076 決定 3.2 と同じ。期限を過ぎれば自動で `enforce`）。`InvalidSignature` などは `warn` でも通さない。
 - **誰が検証するか**: 表示側（Atelier）が、読み込みのたびに 1・2 を行う。CI が、リリース・配布の公開前に行う。検証結果は forge-attest の構造化レポート（終了コード 0/1/2）で受け渡す。
+- **ペイロードと束の一致の確認（2026-12-16 追記。sigil ADR 0100 決定 2 の消費側義務）**: forge-attest `verify` が `Verified` でも、別の束・別の種別の正規の証明を添えた束は検証を通り得る。したがって消費側（CI の検証ゲート、Atelier）は `Verified` のあとに、ペイロードの `artifact_kind`（`karakuri-bundle`）・`artifact_name`（`spec_name`）・`artifact_version`（`spec_digest`）・`source_repo`・`source_commit`（`source`）・`dependencies`（ADR 0100 決定 4 の 3 件）が束 `bundle.json` と一致することを確かめる。1 つでも合わなければ `PolicyError` と同じ扱い（`warn` でも遮断）。Karakuri 側の実装は `browser/karakuri-attest-payload.mjs`（CLI は `browser/check_attest_payload.mjs`）、Atelier 側は `payloadMismatch`（sigil-atelier-desk）。
 - **Karakuri 自身は署名・検証を実装しない。** 束の検証（結び付け）だけを Karakuri が持つ。
 
 - **採用**: `verify_at_atelier_and_ci_enforce`（確率 1.00、confidence 1.00）。

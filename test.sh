@@ -547,4 +547,8 @@ echo "ok: bundle writer and verifier (karakuri-bundle v1)"
 node browser/test_attest_policy.mjs "$tmp/bundle" "$exporter" "$checker" "$tmp/sample1.json"
 echo "ok: attest result handling (mock) and signing-key isolation"
 
+# 段4-3関連 消費側ペイロード一致確認（ADR 0100 決定 2・4）
+node browser/test_attest_payload.mjs
+echo "ok: attest payload matches bundle (consumer check)"
+
 echo "全テスト合格"
