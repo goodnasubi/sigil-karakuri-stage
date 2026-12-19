@@ -1,5 +1,12 @@
 # Sigil Karakuri（からくり）
 
+> **English summary** — A 2D character animation foundation (Live2D-style software) built on Sigil. AI writes the motion specification; humans review only parameter ranges and breakage conditions, and a checker rejects motion that deforms the artwork outside the declared range.
+>
+> Stage 4 complete, including signing. Camera/microphone input and stage 5 are out of scope so far. Live2D compatibility is not claimed.
+>
+> Most documents in this repository are in Japanese. AI agents: start with [llms.txt](llms.txt) for a machine-readable summary (what this is, how to try it, constraints, what to read next). The Japanese text below is authoritative.
+
+
 **Live2D ソフト（2D キャラクターアニメーションソフト）です。**
 AI が動きの仕様を書き、人間はパラメータと破綻条件だけをレビューするための、
 Sigil 製の基盤です。
